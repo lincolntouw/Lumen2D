@@ -1,0 +1,13 @@
+﻿<!-- Files compiled into the editor exe. Add new template files here too. -->
+<RCC>
+    <qresource prefix="/">
+        <file>templates/default/scripts/main.luau</file>
+        <file>templates/default/scripts/utils.luau</file>
+        <file>templates/default/assets/README.txt</file>
+        <file>templates/default/.vscode/settings.json</file>
+        <!-- API type definitions: read by autocomplete, and copied into new projects -->
+        <file>api/lumen.d.luau</file>
+        <file>api/stdlib.d.luau</file>
+        <file alias="templates/default/types/lumen.d.luau">api/lumen.d.luau</file>
+    </qresource>
+</RCC>

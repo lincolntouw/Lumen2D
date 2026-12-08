@@ -1,0 +1,303 @@
+{
+    "entities": [
+        {
+            "bold": true,
+            "color": "#00000000",
+            "font": "JetBrains Mono",
+            "h": 150,
+            "name": "Help",
+            "physics": true,
+            "solid": true,
+            "text": "Arrows / WASD: move   Space: jump\nPush the crates: the big one is heavy, the blue one slides\nE: push wave   Pink ball bounces, blue pad launches you\nClick: inspect or drop a box   Q: scan around you\nI: inventory window   Z: zoom   F: fullscreen\nR: respawn   Esc: quit",
+            "textScaled": true,
+            "textSize": 12,
+            "w": 460,
+            "x": 48,
+            "y": 128,
+            "z": -5
+        },
+        {
+            "color": "#3a4150",
+            "h": 60,
+            "name": "Floor",
+            "solid": true,
+            "w": 2400,
+            "x": 0,
+            "y": 480
+        },
+        {
+            "color": "#3a4150",
+            "h": 940,
+            "name": "Left Wall",
+            "solid": true,
+            "w": 40,
+            "x": -40,
+            "y": -400
+        },
+        {
+            "color": "#3a4150",
+            "h": 940,
+            "name": "Right Wall",
+            "solid": true,
+            "w": 40,
+            "x": 2400,
+            "y": -400
+        },
+        {
+            "color": "#56607a",
+            "h": 20,
+            "name": "Platform",
+            "solid": true,
+            "w": 160,
+            "x": 300,
+            "y": 390
+        },
+        {
+            "color": "#56607a",
+            "h": 20,
+            "name": "Platform",
+            "solid": true,
+            "w": 160,
+            "x": 540,
+            "y": 310
+        },
+        {
+            "color": "#56607a",
+            "h": 20,
+            "name": "Platform",
+            "solid": true,
+            "w": 160,
+            "x": 780,
+            "y": 230
+        },
+        {
+            "color": "#56607a",
+            "h": 20,
+            "name": "Platform",
+            "solid": true,
+            "w": 200,
+            "x": 1080,
+            "y": 330
+        },
+        {
+            "color": "#56607a",
+            "h": 20,
+            "name": "Platform",
+            "solid": true,
+            "w": 160,
+            "x": 1560,
+            "y": 300
+        },
+        {
+            "color": "#56607a",
+            "h": 20,
+            "name": "Platform",
+            "solid": true,
+            "w": 220,
+            "x": 1820,
+            "y": 380
+        },
+        {
+            "color": "#56607a",
+            "h": 80,
+            "name": "Pillar",
+            "solid": true,
+            "w": 40,
+            "x": 1440,
+            "y": 400
+        },
+        {
+            "h": 24,
+            "image": "assets/coin.png",
+            "name": "Coin",
+            "w": 24,
+            "x": 364,
+            "y": 340,
+            "z": 2
+        },
+        {
+            "h": 24,
+            "image": "assets/coin.png",
+            "name": "Coin",
+            "solid": true,
+            "w": 24,
+            "x": 604,
+            "y": 260,
+            "z": 2
+        },
+        {
+            "h": 24,
+            "image": "assets/coin.png",
+            "name": "Coin",
+            "w": 24,
+            "x": 844,
+            "y": 180,
+            "z": 2
+        },
+        {
+            "h": 24,
+            "image": "assets/coin.png",
+            "name": "Coin",
+            "w": 24,
+            "x": 1168,
+            "y": 280,
+            "z": 2
+        },
+        {
+            "h": 24,
+            "image": "assets/coin.png",
+            "name": "Coin",
+            "w": 24,
+            "x": 1300,
+            "y": 440,
+            "z": 2
+        },
+        {
+            "h": 24,
+            "image": "assets/coin.png",
+            "name": "Coin",
+            "w": 24,
+            "x": 1628,
+            "y": 250,
+            "z": 2
+        },
+        {
+            "h": 24,
+            "image": "assets/coin.png",
+            "name": "Coin",
+            "w": 24,
+            "x": 1918,
+            "y": 330,
+            "z": 2
+        },
+        {
+            "image": "assets/crate.png",
+            "name": "Crate",
+            "physics": true,
+            "solid": true,
+            "x": 660,
+            "y": 40
+        },
+        {
+            "gravityScale": 0.15,
+            "image": "assets/crate.png",
+            "lockRotation": true,
+            "name": "Feather Crate",
+            "physics": true,
+            "rotation": -150,
+            "solid": true,
+            "x": 1150,
+            "y": -200
+        },
+        {
+            "h": 48,
+            "image": "assets/crate.png",
+            "mass": 6,
+            "name": "Heavy Crate",
+            "physics": true,
+            "solid": true,
+            "w": 48,
+            "x": 960,
+            "y": 432
+        },
+        {
+            "color": "#b3e5fc",
+            "friction": 0.05,
+            "name": "Ice Block",
+            "physics": true,
+            "solid": true,
+            "x": 200,
+            "y": 448
+        },
+        {
+            "anchored": true,
+            "color": "#ffb74d",
+            "h": 16,
+            "name": "Lift",
+            "solid": true,
+            "w": 100,
+            "x": 2090,
+            "y": 440
+        },
+        {
+            "h": 24,
+            "image": "assets/coin.png",
+            "name": "Coin",
+            "w": 24,
+            "x": 2128,
+            "y": 150,
+            "z": 2
+        },
+        {
+            "bounciness": 0.85,
+            "color": "#f06292",
+            "h": 28,
+            "name": "Ball",
+            "physics": true,
+            "solid": true,
+            "w": 28,
+            "x": 250,
+            "y": 200
+        },
+        {
+            "color": "#8d6e63",
+            "h": 12,
+            "name": "Seesaw",
+            "physics": true,
+            "solid": true,
+            "w": 160,
+            "x": 470,
+            "y": 452
+        },
+        {
+            "color": "#5c6bc0",
+            "h": 12,
+            "name": "Seesaw Stand",
+            "w": 16,
+            "x": 542,
+            "y": 464,
+            "z": -1
+        },
+        {
+            "bounciness": 1.1,
+            "color": "#26c6da",
+            "h": 10,
+            "name": "Bounce Pad",
+            "solid": true,
+            "w": 60,
+            "x": 1740,
+            "y": 470
+        },
+        {
+            "color": "#90a4ae",
+            "h": 34,
+            "mass": 4,
+            "name": "Wrecking Ball",
+            "physics": true,
+            "solid": true,
+            "w": 34,
+            "x": 1500,
+            "y": 160
+        },
+        {
+            "color": "#ff5252",
+            "h": 14,
+            "name": "Spinner",
+            "w": 140,
+            "x": 1220,
+            "y": 440,
+            "z": 3
+        },
+        {
+            "color": "#66bb6a",
+            "h": 80,
+            "name": "Goal",
+            "text": "GOAL",
+            "w": 50,
+            "x": 2300,
+            "y": 400,
+            "z": 1
+        }
+    ],
+    "lumen": 1
+}

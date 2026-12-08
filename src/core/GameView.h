@@ -1,0 +1,60 @@
+#pragma once
+// GameView: a widget that draws a GameSession's world and feeds keyboard/mouse
+// input back into it. The editor viewport and the exported player both use it.
+
+#include <QHash>
+#include <QPixmap>
+#include <QWidget>
+
+namespace lumen {
+
+class GameSession;
+
+class GameView : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit GameView(GameSession* session, QWidget* parent = nullptr);
+
+    // Editor-only niceties: a background grid and mouse pan/zoom while the
+    // game is NOT running. Off in the exported player.
+    void setEditorMode(bool on) { m_editorMode = on; update(); }
+
+    // Text drawn in the middle while the game isn't running ("Press F5...").
+    void setIdleText(const QString& text) { m_idleText = text; update(); }
+
+    // FPS / entity count overlay (demo builds: Ctrl+3).
+    void setStatsVisible(bool on) { m_showStats = on; update(); }
+    bool statsVisible() const { return m_showStats; }
+
+    // Small corner label, e.g. "DEMO BUILD".
+    void setWatermark(const QString& text) { m_watermark = text; update(); }
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    void keyReleaseEvent(QKeyEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+    void focusOutEvent(QFocusEvent*) override;
+
+private:
+    QPointF toWorld(QPointF screen) const;
+    void drawGrid(QPainter& p);
+    void drawStats(QPainter& p);
+    const QPixmap& pixmap(const QString& relativePath);
+
+    GameSession* m_session;
+    QHash<QString, QPixmap> m_pixmaps;
+    QString m_idleText;
+    QString m_watermark;
+    bool m_editorMode = false;
+    bool m_showStats = false;
+    bool m_panning = false;
+    QPointF m_lastMouse;
+};
+
+} // namespace lumen

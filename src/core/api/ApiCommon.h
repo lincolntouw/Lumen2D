@@ -1,0 +1,74 @@
+#pragma once
+// Shared helpers for the script API bindings in this folder.
+//
+// One file per library:   Globals.cpp (print, warn, require)   Entity.cpp
+//                         World.cpp   Input.cpp   Game.cpp      Camera.cpp
+//                         Task.cpp    Color.cpp     Window.cpp
+// Each file ends with a register*() function, called from LuauRuntime's
+// constructor. To add a library: write Foo.cpp with registerFoo(L), declare it
+// below, call it in LuauRuntime.cpp, add it to src/core/CMakeLists.txt, then
+// document it in src/editor/resources/api/lumen.d.luau and docs/SCRIPTING_API.md.
+
+#include "core/GameWorld.h"
+#include "core/LuauRuntime.h"
+
+#include <lua.h>
+#include <lualib.h>
+
+#include <QByteArray>
+#include <QColor>
+#include <QString>
+#include <vector>
+
+namespace lumen::api {
+
+constexpr const char* EntityMeta = "Lumen.Entity";
+constexpr const char* ColorMeta = "Lumen.Color";
+constexpr const char* ModulesKey = "Lumen.Modules";   // registry table: require() cache
+
+// ---- access to the engine from a binding ----
+LuauRuntime* runtime(lua_State* L);
+GameWorld& world(lua_State* L);
+
+// ---- strings ----
+void pushString(lua_State* L, const QString& s);
+QString toQString(lua_State* L, int idx);
+QString checkQString(lua_State* L, int idx);
+QString joinArgs(lua_State* L);   // all arguments, tab-separated (like print)
+
+// Reads an optional number field from the table at `idx` (which may be nil).
+double optField(lua_State* L, int idx, const char* key, double fallback);
+
+// Compiles source and pushes the resulting function, or an error message.
+bool loadChunk(lua_State* L, const QString& chunkName, QByteArray source);
+
+// ---- Entity (Entity.cpp) ----
+void pushEntity(lua_State* L, int id);
+void pushEntityList(lua_State* L, const std::vector<const Entity*>& list);   // {Entity}
+int checkEntityId(lua_State* L, int idx);
+Entity& checkLiveEntity(lua_State* L, int idx);
+void setEntityField(lua_State* L, Entity& e, const char* key, int valueIdx);
+
+// ---- Color (Color.cpp) ----
+void pushColor(lua_State* L, const QColor& c);
+// A Color value or a colour string ("#ff8800", "red") at `idx`; errors otherwise.
+QColor checkColor(lua_State* L, int idx);
+
+// ---- bindings shared by two libraries (World.cpp, used by Camera.cpp) ----
+int worldSetCamera(lua_State* L);
+int worldGetCamera(lua_State* L);
+int worldSetZoom(lua_State* L);
+
+// ---- registration, one per file ----
+void registerGlobals(lua_State* L);
+void registerEntity(lua_State* L);
+void registerWorld(lua_State* L);
+void registerInput(lua_State* L);
+void registerGame(lua_State* L);
+void registerCamera(lua_State* L);
+void registerTask(lua_State* L);
+void registerColor(lua_State* L);
+void registerWindow(lua_State* L);   // after registerGame (adds game.window)
+void registerJoint(lua_State* L);
+
+} // namespace lumen::api

@@ -1,0 +1,661 @@
+#include "SceneView.h"
+
+#include "core/EntityPainter.h"
+#include "core/Theme.h"
+
+#include <QContextMenuEvent>
+#include <QDir>
+#include <QFileInfo>
+#include <QKeyEvent>
+#include <QMimeData>
+#include <QPainter>
+#include <QSet>
+#include <QTransform>
+#include <QWheelEvent>
+#include <QtMath>
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+namespace lumen {
+
+namespace {
+
+constexpr double HandleSize = 8;        // screen pixels
+constexpr double RotateHandleGap = 26;  // screen pixels above the selection
+constexpr double RotateSnap = 15;       // degrees
+
+bool isImageFile(const QString& path)
+{
+    static const QStringList exts = {"png", "jpg", "jpeg", "bmp", "gif", "svg"};
+    return exts.contains(QFileInfo(path).suffix().toLower());
+}
+
+// Entity local coordinates (centre origin, rotated) -> world.
+QTransform localToWorld(const Entity& e)
+{
+    QTransform t;
+    t.translate(e.x + e.w / 2, e.y + e.h / 2);
+    t.rotate(e.rotation);
+    return t;
+}
+
+QPolygonF outlineOf(const Entity& e)
+{
+    return localToWorld(e).map(QPolygonF(QRectF(-e.w / 2, -e.h / 2, e.w, e.h)));
+}
+
+double angleOf(const QPointF& v) { return qRadiansToDegrees(std::atan2(v.y(), v.x())); }
+
+} // namespace
+
+SceneView::SceneView(Scene* scene, QWidget* parent)
+    : QWidget(parent)
+    , m_scene(scene)
+{
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    setAcceptDrops(true);
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    setMinimumSize(200, 150);
+}
+
+Entity* SceneView::entity(int id)
+{
+    const int i = m_scene->indexOf(id);
+    return i < 0 ? nullptr : &m_scene->entities[size_t(i)];
+}
+
+const Entity* SceneView::entity(int id) const
+{
+    const int i = m_scene->indexOf(id);
+    return i < 0 ? nullptr : &m_scene->entities[size_t(i)];
+}
+
+void SceneView::setSelection(const QList<int>& ids)
+{
+    QList<int> clean;
+    for (int id : ids)
+        if (entity(id) && !clean.contains(id))
+            clean.append(id);
+    if (clean == m_selection)
+        return;
+    m_selection = clean;
+    update();
+    emit selectionChanged();
+}
+
+void SceneView::dropMissingFromSelection()
+{
+    setSelection(m_selection);
+}
+
+QList<int> SceneView::selectionWithDescendants() const
+{
+    // Tree order: a parent comes before its children, so one pass is enough.
+    QSet<int> in(m_selection.begin(), m_selection.end());
+    QList<int> out;
+    for (const Entity& e : m_scene->entities)
+        if (in.contains(e.id) || in.contains(e.parent)) {
+            in.insert(e.id);
+            out.append(e.id);
+        }
+    return out;
+}
+
+QPointF SceneView::viewCentre() const
+{
+    return toWorld(QPointF(width() / 2.0, height() / 2.0));
+}
+
+QPointF SceneView::mouseWorld() const
+{
+    const QPoint local = mapFromGlobal(QCursor::pos());
+    return rect().contains(local) ? toWorld(local) : viewCentre();
+}
+
+void SceneView::frameAll()
+{
+    QRectF b(QPointF(0, 0), QSizeF(m_gameSize));   // always include the game screen
+    for (const Entity& e : m_scene->entities)
+        if (!e.folder)
+            b |= outlineOf(e).boundingRect();
+    b.adjust(-40, -40, 40, 40);
+    m_zoom = std::clamp(std::min(width() / b.width(), height() / b.height()), 0.05, 8.0);
+    m_camera = b.center() - QPointF(width(), height()) / (2 * m_zoom);
+    update();
+}
+
+const QPixmap* SceneView::pixmap(const QString& relativePath)
+{
+    if (relativePath.isEmpty())
+        return nullptr;
+    auto it = m_pixmaps.find(relativePath);
+    if (it == m_pixmaps.end())
+        it = m_pixmaps.insert(relativePath, QPixmap(QDir(m_root).filePath(relativePath)));
+    return &*it;
+}
+
+// ---------------------------------------------------------------- geometry
+
+int SceneView::entityAt(const QPointF& world) const
+{
+    // Same order as the game draws: by z, then file order. Topmost = last.
+    std::vector<int> order(m_scene->entities.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [this](int a, int b) {
+        return m_scene->entities[size_t(a)].z < m_scene->entities[size_t(b)].z;
+    });
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const Entity& e = m_scene->entities[size_t(*it)];
+        if (e.folder)
+            continue;
+        const QPointF local = localToWorld(e).inverted().map(world);
+        if (std::abs(local.x()) <= e.w / 2 && std::abs(local.y()) <= e.h / 2)
+            return e.id;
+    }
+    return 0;
+}
+
+QPointF SceneView::corner(const Entity& e, int i) const
+{
+    const double sx = (i == 1 || i == 2) ? 1 : -1;   // 0 TL, 1 TR, 2 BR, 3 BL
+    const double sy = (i >= 2) ? 1 : -1;
+    return localToWorld(e).map(QPointF(sx * e.w / 2, sy * e.h / 2));
+}
+
+int SceneView::resizable() const
+{
+    if (m_selection.size() != 1)
+        return 0;
+    const Entity* e = entity(m_selection.first());
+    return e && !e->folder ? e->id : 0;
+}
+
+int SceneView::handleAt(const QPointF& screen) const
+{
+    const Entity* e = entity(resizable());
+    if (!e)
+        return -1;
+    for (int i = 0; i < 4; ++i)
+        if (QLineF(toScreen(corner(*e, i)), screen).length() <= HandleSize)
+            return i;
+    return -1;
+}
+
+QRectF SceneView::bounds(const QList<int>& ids) const
+{
+    QSet<int> in(ids.begin(), ids.end());
+    QRectF b;
+    for (const Entity& e : m_scene->entities) {
+        if (!in.contains(e.id) && !in.contains(e.parent))
+            continue;
+        in.insert(e.id);
+        if (!e.folder)
+            b = b.isNull() ? outlineOf(e).boundingRect() : b | outlineOf(e).boundingRect();
+    }
+    return b;
+}
+
+QPointF SceneView::rotateHandlePos() const
+{
+    const QRectF b = bounds(m_selection);
+    return toScreen(QPointF(b.center().x(), b.top())) - QPointF(0, RotateHandleGap);
+}
+
+bool SceneView::onRotateHandle(const QPointF& screen) const
+{
+    return !bounds(m_selection).isNull() && QLineF(rotateHandlePos(), screen).length() <= HandleSize;
+}
+
+double SceneView::snapValue(double v, bool snapOn) const
+{
+    return snapOn && gridStep > 0 ? std::round(v / gridStep) * gridStep : v;
+}
+
+void SceneView::rotateSelection(double degrees)
+{
+    const QRectF b = bounds(m_selection);
+    if (b.isNull())
+        return;
+    emit aboutToEdit();
+    const QPointF pivot = b.center();
+    QTransform turn;
+    turn.translate(pivot.x(), pivot.y());
+    turn.rotate(degrees);
+    turn.translate(-pivot.x(), -pivot.y());
+    for (int id : selectionWithDescendants()) {
+        Entity* e = entity(id);
+        const QPointF c = turn.map(QPointF(e->x + e->w / 2, e->y + e->h / 2));
+        e->x = c.x() - e->w / 2;
+        e->y = c.y() - e->h / 2;
+        e->rotation = std::fmod(e->rotation + degrees, 360.0);
+    }
+    update();
+    emit edited();
+}
+
+// ---------------------------------------------------------------- painting
+
+void SceneView::paintEvent(QPaintEvent*)
+{
+    const theme::Colors& colors = theme::colors();
+    QPainter p(this);
+    p.fillRect(rect(), m_background);
+    if (showGrid)
+        paintGrid(p, size(), m_camera, m_zoom, gridStep * (m_zoom < 0.5 ? 4 : 1));
+
+    // The game window at the origin (what the player sees with the camera at 0,0).
+    const QRectF screenRect(toScreen(QPointF(0, 0)), QSizeF(m_gameSize) * m_zoom);
+    p.setPen(QPen(QColor(255, 255, 255, 70), 1, Qt::DashLine));
+    p.drawRect(screenRect);
+    p.drawText(screenRect.topLeft() + QPointF(4, -4), QStringLiteral("game screen %1 x %2")
+                                                          .arg(m_gameSize.width()).arg(m_gameSize.height()));
+
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 1.0);
+    p.scale(m_zoom, m_zoom);
+    p.translate(-m_camera);
+    std::vector<int> order(m_scene->entities.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [this](int a, int b) {
+        return m_scene->entities[size_t(a)].z < m_scene->entities[size_t(b)].z;
+    });
+    for (int i : order) {
+        const Entity& e = m_scene->entities[size_t(i)];
+        if (e.folder)
+            continue;
+        p.setOpacity(e.visible ? 1.0 : 0.25);   // hidden entities stay faintly visible in the editor
+        paintEntity(p, e, pixmap(e.image), m_root);
+    }
+    p.setOpacity(1.0);
+    p.restore();
+
+    // Outlines in screen space, so lines stay 1-2px at any zoom.
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(Qt::NoBrush);
+    auto outline = [&](const Entity& e, const QPen& pen) {
+        QPolygonF poly;
+        for (int i = 0; i < 4; ++i)
+            poly << toScreen(corner(e, i));
+        p.setPen(pen);
+        p.drawPolygon(poly);
+    };
+    const QList<int> moving = selectionWithDescendants();
+    if (const Entity* h = entity(m_hovered); h && !moving.contains(m_hovered))
+        outline(*h, QPen(QColor(255, 255, 255, 110), 1));
+
+    // Children of selected entities: faint, so you can see what moves along.
+    QColor faint = colors.accent;
+    faint.setAlpha(110);
+    for (int id : moving)
+        if (const Entity* e = entity(id); e && !e->folder && !m_selection.contains(id))
+            outline(*e, QPen(faint, 1, Qt::DashLine));
+    for (int id : m_selection) {
+        const Entity* e = entity(id);
+        if (!e)
+            continue;
+        if (e->folder) {
+            const QRectF b = bounds({id});
+            if (!b.isNull()) {
+                p.setPen(QPen(colors.accent, 1.5, Qt::DashLine));
+                p.drawRect(QRectF(toScreen(b.topLeft()), toScreen(b.bottomRight())).adjusted(-3, -3, 3, 3));
+            }
+        } else {
+            outline(*e, QPen(colors.accent, 2));
+        }
+    }
+
+    // Resize handles (one entity) and the rotate handle (anything selected).
+    if (const Entity* e = entity(resizable())) {
+        p.setBrush(Qt::white);
+        p.setPen(QPen(colors.accent, 1.5));
+        for (int i = 0; i < 4; ++i) {
+            const QPointF c = toScreen(corner(*e, i));
+            p.drawRect(QRectF(c.x() - HandleSize / 2, c.y() - HandleSize / 2, HandleSize, HandleSize));
+        }
+    }
+    const QRectF selBounds = bounds(m_selection);
+    if (!selBounds.isNull()) {
+        const QPointF handle = rotateHandlePos();
+        p.setPen(QPen(colors.accent, 1.5));
+        p.drawLine(handle + QPointF(0, HandleSize / 2), toScreen(QPointF(selBounds.center().x(), selBounds.top())));
+        p.setBrush(Qt::white);
+        p.drawEllipse(handle, HandleSize / 2 + 1, HandleSize / 2 + 1);
+        p.setBrush(Qt::NoBrush);
+
+        QString label;
+        if (m_selection.size() == 1) {
+            const Entity* e = entity(m_selection.first());
+            label = e->folder ? QStringLiteral("%1   (folder)").arg(e->name)
+                              : QStringLiteral("%1   %2 x %3").arg(e->name).arg(e->w).arg(e->h);
+            if (!e->folder && std::fmod(e->rotation, 360.0) != 0)
+                label += QStringLiteral("   %1°").arg(std::round(e->rotation * 10) / 10);
+        } else {
+            label = QStringLiteral("%1 selected").arg(m_selection.size());
+        }
+        p.setPen(Qt::white);
+        p.drawText(toScreen(selBounds.bottomLeft()) + QPointF(0, 16), label);
+    }
+
+    if (m_drag == Drag::Box) {
+        const QRectF box = QRectF(m_pressScreen, m_lastScreen).normalized();
+        QColor fill = colors.accent;
+        fill.setAlpha(40);
+        p.setBrush(fill);
+        p.setPen(QPen(colors.accent, 1));
+        p.drawRect(box);
+    }
+
+    if (m_scene->entities.empty()) {
+        p.setPen(QColor(255, 255, 255, 120));
+        p.drawText(rect(), Qt::AlignCenter,
+                   "Empty scene\nAdd an entity with the toolbar above,\nor drop an image from the Explorer here");
+    }
+}
+
+// ---------------------------------------------------------------- mouse
+
+void SceneView::mousePressEvent(QMouseEvent* e)
+{
+    setFocus();
+    m_pressScreen = m_lastScreen = e->position();
+    m_pressWorld = toWorld(e->position());
+    m_dragStarted = false;
+
+    if (e->button() == Qt::MiddleButton || e->button() == Qt::RightButton) {
+        m_drag = Drag::Pan;
+        setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+    if (e->button() != Qt::LeftButton)
+        return;
+
+    const bool additive = e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
+    auto snapshotMoving = [this] {
+        m_dragStart.clear();
+        for (int id : selectionWithDescendants())
+            m_dragStart.push_back(*entity(id));
+    };
+
+    if (!additive && onRotateHandle(e->position())) {
+        m_drag = Drag::Rotate;
+        m_pivot = bounds(m_selection).center();
+        m_startAngle = angleOf(m_pressWorld - m_pivot);
+        snapshotMoving();
+        return;
+    }
+    if (const int handle = additive ? -1 : handleAt(e->position()); handle >= 0) {
+        m_drag = Drag::Resize;
+        m_handle = handle;
+        m_dragStart = {*entity(resizable())};
+        return;
+    }
+
+    const int hit = entityAt(m_pressWorld);
+    if (!hit) {
+        // Empty space: box select.
+        m_drag = Drag::Box;
+        m_boxBase = additive ? m_selection : QList<int>{};
+        if (!additive)
+            setSelection({});
+        return;
+    }
+    if (e->modifiers() & Qt::ControlModifier) {   // toggle
+        QList<int> sel = m_selection;
+        if (sel.contains(hit)) sel.removeAll(hit); else sel.append(hit);
+        setSelection(sel);
+        m_drag = Drag::None;
+        return;
+    }
+    if (e->modifiers() & Qt::ShiftModifier) {
+        QList<int> sel = m_selection;
+        sel.removeAll(hit);
+        sel.append(hit);
+        setSelection(sel);
+    } else if (!selectionWithDescendants().contains(hit)) {
+        setSelection({hit});
+    }
+    // Dragging something already selected (or inside a selected folder) moves
+    // the whole selection.
+    m_drag = Drag::Move;
+    m_anchor = hit;
+    snapshotMoving();
+}
+
+void SceneView::mouseMoveEvent(QMouseEvent* e)
+{
+    const QPointF pos = e->position();
+    const QPointF world = toWorld(pos);
+    const bool snapOn = snap && !(e->modifiers() & Qt::AltModifier);
+    auto startDrag = [this](double threshold, const QPointF& pos) {
+        if (m_dragStarted)
+            return true;
+        if (QLineF(pos, m_pressScreen).length() < threshold)
+            return false;   // a click, not a drag (yet)
+        emit aboutToEdit();
+        m_dragStarted = true;
+        return true;
+    };
+
+    switch (m_drag) {
+    case Drag::Pan:
+        m_camera -= (pos - m_lastScreen) / m_zoom;
+        update();
+        break;
+
+    case Drag::Move: {
+        if (!startDrag(3, pos))
+            break;
+        // The grabbed entity snaps to the grid; everything else keeps its offset to it.
+        auto anchor = std::find_if(m_dragStart.begin(), m_dragStart.end(), [this](const Entity& s) { return s.id == m_anchor; });
+        QPointF d = world - m_pressWorld;
+        if (anchor != m_dragStart.end())
+            d = QPointF(snapValue(anchor->x + d.x(), snapOn) - anchor->x, snapValue(anchor->y + d.y(), snapOn) - anchor->y);
+        for (const Entity& s : m_dragStart)
+            if (Entity* ent = entity(s.id)) {
+                ent->x = s.x + d.x();
+                ent->y = s.y + d.y();
+            }
+        update();
+        emit edited();
+        break;
+    }
+
+    case Drag::Rotate: {
+        if (!startDrag(2, pos))
+            break;
+        double delta = angleOf(world - m_pivot) - m_startAngle;
+        if (snapOn) {
+            if (m_dragStart.size() == 1) {   // one entity: land on whole 15 degree angles
+                const double target = std::round((m_dragStart[0].rotation + delta) / RotateSnap) * RotateSnap;
+                delta = target - m_dragStart[0].rotation;
+            } else {
+                delta = std::round(delta / RotateSnap) * RotateSnap;
+            }
+        }
+        QTransform turn;
+        turn.translate(m_pivot.x(), m_pivot.y());
+        turn.rotate(delta);
+        turn.translate(-m_pivot.x(), -m_pivot.y());
+        for (const Entity& s : m_dragStart)
+            if (Entity* ent = entity(s.id)) {
+                const QPointF c = turn.map(QPointF(s.x + s.w / 2, s.y + s.h / 2));
+                ent->x = c.x() - s.w / 2;
+                ent->y = c.y() - s.h / 2;
+                double r = std::fmod(s.rotation + delta, 360.0);
+                if (r > 180) r -= 360;
+                if (r <= -180) r += 360;
+                ent->rotation = std::abs(r) < 1e-9 ? 0 : r;
+            }
+        update();
+        emit edited();
+        break;
+    }
+
+    case Drag::Resize: {
+        if (!startDrag(0, pos) || m_dragStart.empty())
+            break;
+        // Work in the entity's local frame as it was when the drag began, keeping
+        // the opposite corner fixed. Works for rotated entities too.
+        const Entity& s = m_dragStart[0];
+        const QTransform toLocal = localToWorld(s).inverted();
+        QPointF local = toLocal.map(world);
+        const double ax = (m_handle == 1 || m_handle == 2) ? -s.w / 2 : s.w / 2;   // anchor = opposite corner
+        const double ay = (m_handle >= 2) ? -s.h / 2 : s.h / 2;
+        double w = std::max(2.0, snapValue(std::abs(local.x() - ax), snapOn));
+        double h = std::max(2.0, snapValue(std::abs(local.y() - ay), snapOn));
+        if (e->modifiers() & Qt::ShiftModifier) {   // keep the aspect ratio
+            const double scale = std::max(w / s.w, h / s.h);
+            w = s.w * scale;
+            h = s.h * scale;
+        }
+        const double dirX = (m_handle == 1 || m_handle == 2) ? 1 : -1;
+        const double dirY = (m_handle >= 2) ? 1 : -1;
+        const QPointF newCentreLocal(ax + dirX * w / 2, ay + dirY * h / 2);
+        const QPointF centre = localToWorld(s).map(newCentreLocal);
+        if (Entity* ent = entity(s.id)) {
+            ent->w = w;
+            ent->h = h;
+            ent->x = centre.x() - w / 2;
+            ent->y = centre.y() - h / 2;
+        }
+        update();
+        emit edited();
+        break;
+    }
+
+    case Drag::Box: {
+        const QRectF box = QRectF(m_pressWorld, world).normalized();
+        QList<int> sel = m_boxBase;
+        for (const Entity& ent : m_scene->entities)
+            if (!ent.folder && !sel.contains(ent.id) && outlineOf(ent).boundingRect().intersects(box))
+                sel.append(ent.id);
+        m_lastScreen = pos;
+        setSelection(sel);
+        update();
+        break;
+    }
+
+    case Drag::None: {
+        if (onRotateHandle(pos)) {
+            setCursor(Qt::CrossCursor);
+        } else if (const int handle = handleAt(pos); handle >= 0) {
+            setCursor(handle == 0 || handle == 2 ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor);
+        } else {
+            const int hover = entityAt(world);
+            setCursor(hover ? Qt::SizeAllCursor : Qt::ArrowCursor);
+            if (hover != m_hovered) {
+                m_hovered = hover;
+                update();
+            }
+        }
+        break;
+    }
+    }
+    m_lastScreen = pos;
+}
+
+void SceneView::mouseReleaseEvent(QMouseEvent* e)
+{
+    if (m_drag == Drag::Pan) {
+        unsetCursor();
+        // A right click (not a drag): the context menu, for what's under the mouse.
+        if (e->button() == Qt::RightButton && QLineF(e->position(), m_pressScreen).length() < 3) {
+            const int hit = entityAt(toWorld(e->position()));
+            if (hit && !selectionWithDescendants().contains(hit))
+                setSelection({hit});
+            emit contextMenuRequested(e->globalPosition().toPoint());
+        }
+    }
+    const bool wasBox = m_drag == Drag::Box;
+    m_drag = Drag::None;
+    m_dragStarted = false;
+    m_dragStart.clear();
+    if (wasBox)
+        update();
+}
+
+void SceneView::contextMenuEvent(QContextMenuEvent* e)
+{
+    e->accept();   // shown from mouseReleaseEvent (right-drag pans)
+}
+
+void SceneView::wheelEvent(QWheelEvent* e)
+{
+    const QPointF before = toWorld(e->position());
+    const double factor = e->angleDelta().y() > 0 ? 1.15 : 1 / 1.15;
+    m_zoom = std::clamp(m_zoom * factor, 0.05, 8.0);
+    m_camera += before - toWorld(e->position());
+    update();
+}
+
+void SceneView::keyPressEvent(QKeyEvent* e)
+{
+    if (!m_selection.isEmpty()) {
+        const double step = (e->modifiers() & Qt::ShiftModifier) ? gridStep : 1;
+        QPointF d;
+        switch (e->key()) {
+        case Qt::Key_Left:  d = {-step, 0}; break;
+        case Qt::Key_Right: d = {step, 0}; break;
+        case Qt::Key_Up:    d = {0, -step}; break;
+        case Qt::Key_Down:  d = {0, step}; break;
+        case Qt::Key_Delete:
+        case Qt::Key_Backspace:
+            emit deleteRequested();
+            return;
+        case Qt::Key_Escape:
+            setSelection({});
+            return;
+        default:
+            break;
+        }
+        if (!d.isNull()) {
+            emit aboutToEdit();
+            for (int id : selectionWithDescendants())
+                if (Entity* ent = entity(id)) {
+                    ent->x += d.x();
+                    ent->y += d.y();
+                }
+            update();
+            emit edited();
+            return;
+        }
+    }
+    if (e->key() == Qt::Key_F && !(e->modifiers() & Qt::ControlModifier)) {
+        frameAll();
+        return;
+    }
+    QWidget::keyPressEvent(e);
+}
+
+// ---------------------------------------------------------------- drag & drop
+
+void SceneView::dragEnterEvent(QDragEnterEvent* e)
+{
+    for (const QUrl& url : e->mimeData()->urls())
+        if (url.isLocalFile() && isImageFile(url.toLocalFile())) {
+            e->acceptProposedAction();
+            return;
+        }
+}
+
+void SceneView::dropEvent(QDropEvent* e)
+{
+    QPointF world = toWorld(e->position());
+    for (const QUrl& url : e->mimeData()->urls()) {
+        const QString path = url.toLocalFile();
+        if (!isImageFile(path))
+            continue;
+        const QString rel = QDir(m_root).relativeFilePath(path);
+        if (rel.startsWith(".."))
+            continue;   // only images inside the project can be used by the game
+        emit imageDropped(rel, world);
+        world += QPointF(16, 16);
+    }
+    e->acceptProposedAction();
+}
+
+} // namespace lumen

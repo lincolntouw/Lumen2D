@@ -1,0 +1,7 @@
+<!-- Resources shared by editor + player (registered in Theme.cpp). -->
+<RCC>
+    <qresource prefix="/lumen">
+        <file>icons/close-dark.svg</file>
+        <file>icons/close-light.svg</file>
+    </qresource>
+</RCC>

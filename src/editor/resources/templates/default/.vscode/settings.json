@@ -1,0 +1,5 @@
+{
+    "luau-lsp.types.definitionFiles": ["types/lumen.d.luau"],
+    "luau-lsp.sourcemap.enabled": false,
+    "luau-lsp.platform.type": "standard"
+}

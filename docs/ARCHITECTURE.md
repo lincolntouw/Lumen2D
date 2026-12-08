@@ -1,0 +1,109 @@
+# Architecture
+
+```
+Lumen2D/
+├─ CMakeLists.txt          top-level build
+├─ cmake/                  Luau download + Qt deployment helpers
+├─ docs/                   you are here
+└─ src/
+   ├─ core/                shared library: used by the editor AND the player
+   ├─ editor/              Lumen2D Studio (the editor app)
+   └─ player/              Lumen2DPlayer (the runtime exported games ship with)
+```
+
+## The one big idea
+
+A game must behave **the same** when you press F5 in the editor and when it runs as an exported
+`.exe`. So everything about *running* a game lives in `core/`, and both apps use it:
+
+```
+                ┌──────────── core ─────────────┐
+ editor ──────▶ │ GameSession                   │ ◀────── player
+ (Viewport tab) │  ├─ GameWorld   (entities)    │  (PlayerWindow)
+                │  ├─ InputState  (keys/mouse)  │
+                │  └─ LuauRuntime (scripts)     │
+                │ GameView        (draws world) │
+                └───────────────────────────────┘
+```
+
+## core/
+
+| File | Responsibility |
+|---|---|
+| `Project` | Reads and writes `project.lumen` (see PROJECT_FORMAT.md) |
+| `BuildInfo` | Reads and writes `build.json` inside exported games (demo flag, ...) |
+| `GameWorld` | Plain data: entities and camera. No Luau or Qt widgets |
+| `Scene` | Reads and writes `.scene` files (entities as JSON, children nested under their parent; see PROJECT_FORMAT.md). Used by `world.loadScene`, the start scene and the editor's scene editor |
+| `InputState` | Keys and mouse currently pressed |
+| `GameSession` | One "play": owns world, input and runtime, and runs the ~60 fps loop (scripts' `onUpdate`, then `physics::step`, then touch events, then the camera). Also keeps the game's windows (`GameWindowState`): `game.window` is the host window (the player's `PlayerWindow`; none in the editor) and `Window.new` windows are owned and closed on stop |
+| `Physics` | Overlap tests on rotated boxes (separating axis) and `query`: for `overlaps`, `overlapping`, `world.query` and `onTouch`. Works on any entity |
+| `PhysicsWorld` | **The only code that talks to Box2D.** Each frame it mirrors entity fields onto Box2D bodies (dynamic = `physics`, kinematic = `anchored`, static = `solid`), steps, and writes position/rotation/velocity/`onGround` back. Also forces, joints and impact events (`onCollide`). Owned by `GameSession`, recreated every play |
+| `LuauRuntime` | Luau VM, the watchdog and the `task` scheduler: every script, `onUpdate` handler and task runs as a coroutine. The bindings themselves live in `api/` |
+| `api/` | **The script API, one file per library**: `Globals` (`print`, `warn`, `require`), `Entity`, `Color`, `World`, `Input`, `Game`, `Camera`, `Task`, `Window`, `Joint`. Shared helpers (pushing entities and colours, reading arguments) are in `ApiCommon.h`. Each file has a `registerX(lua_State*)` that `LuauRuntime`'s constructor calls |
+| `GameView` | Widget that draws a session's world and feeds it input |
+| `EntityPainter` | Draws one entity (box or image, then its text: font family or a project font file loaded once with `QFontDatabase::addApplicationFont`, style, alignment, wrap, and `textScaled`'s fitted size, cached) and the background grid. Shared by `GameView` and the editor's scene view, so scenes look exactly like the game |
+| `LogBus` | Global log signal. Everything that prints goes through here |
+| `Theme` | Dark and light palettes plus the global stylesheet. **Every UI colour is defined here** (`darkColors` / `lightColors`) |
+| `resources/` | Files compiled into both apps (e.g. tab close icons) |
+| `widgets/OutputView` | Coloured log widget (editor Output panel, demo Ctrl+1). In the editor, `file.luau:12` in a message is a link (`locationClicked`) |
+| `widgets/LiveExplorer` | Live entity tree and editable properties, with a pause button; the selected entity is outlined in the game (`GameSession::highlightedEntity`). Demo Ctrl+2, and docked in Studio while playing |
+
+## editor/
+
+| File | Responsibility |
+|---|---|
+| `MainWindow` | Menus, toolbar, docks, project open/close, Play/Build commands |
+| `LandingPage` | Start screen with New/Open and Recent Projects |
+| `NewProjectDialog` | Creates a project from `resources/templates/default/` |
+| `ExplorerPanel` | File tree of the project (rename, delete to Recycle Bin, drag to move) |
+| `PropertiesPanel` + `PropertyProviders` | Properties of the selected file, some editable (name, read-only, project settings, main script). **Add per-extension properties in `PropertyProviders.cpp`**. An editable row is `addEditable(name, value, kind, setter)`; a project file is `addPath(name, value, {"png"}, setter)`, which can be typed (with suggestions), picked by clicking the row's target button and then a file in the Explorer, or dropped from the Explorer |
+| `CenterTabs` | Viewport tab plus one tab per open file. Ctrl+Tab / Ctrl+Shift+Tab switch in most-recently-used order through `TabSwitcher` (release Ctrl to pick, Esc cancels); Ctrl+PgUp/PgDn go in tab order |
+| `EditorDocument` | Base class of every file tab that can be saved (`ScriptDocument`, `SceneDocument`): path, modified flag, load/save. Save, Save As, Close and rename work through it |
+| `TabSwitcher` | The Ctrl+Tab popup |
+| `scene/SceneDocument` | A `.scene` tab: toolbar (add box/text/image/folder, group/ungroup, rotate, duplicate, delete, undo/redo, snap, grid), the entity tree (drag to re-parent) and canvas. Cut/copy/paste through the clipboard (`application/x-lumen2d-entities`). `propertyGroups()` feeds the Properties panel and edits every selected entity at once; every edit is undoable |
+| `scene/SceneView` | The scene canvas: click / Ctrl+click / box select, drag (grid snap, Alt to disable; children follow), resize by the corners, rotate with the round handle, nudge with arrows, pan/zoom, drop images from the Explorer |
+| `ViewportPanel` | The Viewport tab: a `GameView` and the editor's `GameSession` |
+| `EditorSettings` | User preferences (theme, tabs vs spaces, font size, ...) saved with QSettings. Emits `changed()` |
+| `SettingsDialog` | File > Settings (Ctrl+,) |
+| `script/CodeEditor` | Line numbers, auto-indent, Tab/Shift+Tab, comment toggling, error-line marker, autocomplete popup (kind badges + doc panel), hover tooltips, call tips, diagnostic squiggles, multiple cursors (Alt+Click, Ctrl+Alt+Up/Down, Ctrl+D, Ctrl+Shift+L; `m_extraCursors` next to the main `textCursor()`) |
+| `script/TypeChecker` | Real type checking and linting with **Luau.Analysis** (classic solver). Loads `lumen.d.luau`, follows `require` between project scripts (using unsaved editor text), and returns diagnostics. Mode from `EditorSettings::typeCheckMode`, overridden by `--!strict` etc. in a script |
+| `script/ApiDatabase` | What autocomplete knows about the API. **Parsed at startup from `resources/api/lumen.d.luau`** (the Lumen2D API, also copied into new projects for luau-lsp) and `stdlib.d.luau` (Luau built-ins, editor only) |
+| `script/ScriptAnalyzer` | Pattern-based type inference for one script: `local p = world.spawn()` makes `p` an Entity, plus annotations, `for` loops, local tables and `require`d modules. Also finds the call the cursor is in (call tips) |
+| `script/LuauHighlighter` | Syntax colours |
+| `script/FindBar` | Ctrl+F / Ctrl+H |
+| `script/ScriptDocument` | Editor + find bar + load/save for one file |
+| `build/GameBuilder` | Exports a game folder (see BUILDING_GAMES.md) |
+| `build/BuildDialog` | The Build Game / Build Demo dialog |
+| `Icons` | Line icons in the lucide style, stored as small SVG snippets in `Icons.cpp` and tinted with the theme when drawn. `icons::get("save")`. To add one, paste the inner SVG of any 24x24 stroke icon into the table |
+| `RecentProjects` | Recent list (QSettings) |
+
+## player/
+
+| File | Responsibility |
+|---|---|
+| `main.cpp` | Finds `game/`, loads project + build info, writes `log.txt` |
+| `PlayerWindow` | Window holding the `GameView` |
+| `DebugTools` | Demo-build keybinds (Ctrl+1, Ctrl+2, ...) |
+
+## Common changes: where to go
+
+| I want to... | Edit |
+|---|---|
+| Add a script function | the library's file in `core/api/` (a new library: a new file plus a `registerX` call in `LuauRuntime.cpp` and a line in `core/CMakeLists.txt`), then `editor/resources/api/lumen.d.luau` (types + docs: autocomplete, hover and call tips pick it up automatically), `docs/SCRIPTING_API.md`, and for a new library the builtin list in `editor/script/LuauHighlighter.cpp` |
+| Add a setting | `editor/EditorSettings.*` (field + load/save), `editor/SettingsDialog.cpp` (control), then react to `EditorSettings::changed` |
+| Make a property editable | `editor/PropertyProviders.cpp`: use `addEditable(...)` with a setter lambda |
+| Add an entity property | `core/GameWorld.h`, `core/api/Entity.cpp` + `ApiCommon.cpp` (`setEntityField`), `core/Scene.cpp` (JSON), `EntityPainter.cpp` if visual, `PhysicsWorld.cpp` (`Synced` + `update`) if physics uses it, `LiveExplorer.cpp`, and a row in `SceneDocument::propertyGroups()` |
+| Add a scene editor tool | `editor/scene/SceneDocument.cpp` (toolbar) and `SceneView.cpp` (mouse handling) |
+| Add an icon | `editor/Icons.cpp` (the SVG table) |
+| Show more properties for a file type | `editor/PropertyProviders.cpp` (`providers()` map) |
+| Add a menu item | `editor/MainWindow.cpp` (`createActions` + `createMenus`) |
+| Add a demo debug key | `player/DebugTools.cpp` + `docs/DEMO_BUILDS.md` |
+| Change colours | `core/Theme.cpp` only (UI, code editor, syntax and Output colours for both themes) |
+| Change the new-project template | `editor/resources/templates/default/` + `editor/resources/editor.qrc` |
+| Change what gets exported | `editor/build/GameBuilder.cpp` |
+
+## Conventions
+
+- Namespace `lumen`. Includes from core are written as `#include "core/Foo.h"`.
+- Each header starts with a short comment saying what the class is for.
+- Script errors never crash: they're caught and sent to `LogBus` (Output panel / `log.txt`).

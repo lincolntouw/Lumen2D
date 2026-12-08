@@ -1,0 +1,33 @@
+# Demo builds
+
+A demo build is a normal export with `"demo": true` in `game/build.json`. The player then:
+
+- adds `[DEMO BUILD]` to the window title and a small watermark,
+- enables the debug keybinds below.
+
+Release builds have none of this.
+
+## Debug keybinds
+
+| Keys | Action |
+|---|---|
+| **F1** | Show the list of debug keys |
+| **Ctrl+1** | Pop out the **Output** window (print / warn / errors since startup) |
+| **Ctrl+2** | **Live Explorer**: every entity (as a tree) and its live properties, which you can edit; pause the game from it |
+| **Ctrl+3** | FPS / entity count / time overlay |
+| **Ctrl+P** | Pause / resume |
+| **Ctrl+R** | Restart the game |
+
+The keys work even while a debug window has focus.
+
+## Forcing demo mode
+
+`Lumen2DPlayer.exe <project folder> --demo` or `"My Game.exe" --demo`. The editor's
+**Run > Run in Player Window (Demo Mode)** does this for you.
+
+## Adding a keybind
+
+1. In `src/player/DebugTools.cpp`, add `bind("Ctrl+4", &DebugTools::myThing);` in the
+   constructor and implement `myThing` (declare it in `DebugTools.h`).
+2. Add it to the `kHelp` text in the same file.
+3. Add it to the table above, and to the hint in `src/editor/build/BuildDialog.cpp`.
