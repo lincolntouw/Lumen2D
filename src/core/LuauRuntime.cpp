@@ -57,6 +57,7 @@ LuauRuntime::LuauRuntime(GameSession* session, const QString& projectRoot)
     api::registerGame(m_L);
     api::registerWindow(m_L);
     api::registerJoint(m_L);
+    api::registerWidget(m_L);
     api::registerCamera(m_L);
     api::registerTask(m_L);
     api::registerEnum(m_L);
@@ -207,6 +208,31 @@ void LuauRuntime::dispatchCollisions(const std::vector<PhysicsWorld::Hit>& hits)
     }
 }
 
+void LuauRuntime::addSensorCallback(int entityId, int ref, bool onExit)
+{
+    TouchHandlers& h = m_touch[entityId];
+    (onExit ? h.onSensorExit : h.onSensorEnter).push_back(ref);
+}
+
+void LuauRuntime::dispatchSensorEvents(const std::vector<PhysicsWorld::SensorEvent>& events)
+{
+    if (m_touch.empty() || events.empty())
+        return;
+    GameWorld& world = m_session->world();
+    for (const PhysicsWorld::SensorEvent& ev : events) {
+        auto it = m_touch.find(ev.sensor);
+        if (it == m_touch.end())
+            continue;
+        const std::vector<int> refs = ev.enter ? it->second.onSensorEnter : it->second.onSensorExit;   // copy
+        for (int ref : refs) {
+            if (!world.find(ev.sensor) || !world.find(ev.visitor))
+                break;   // destroyed by an earlier handler
+            const int visitor = ev.visitor;
+            callRef(ref, [visitor](lua_State* L) { api::pushEntity(L, visitor); return 1; });
+        }
+    }
+}
+
 void LuauRuntime::dispatchTouches()
 {
     if (m_touch.empty())
@@ -227,6 +253,8 @@ void LuauRuntime::dispatchTouches()
             for (int ref : it->second.onTouch) lua_unref(m_L, ref);
             for (int ref : it->second.onTouchEnd) lua_unref(m_L, ref);
             for (int ref : it->second.onCollide) lua_unref(m_L, ref);
+            for (int ref : it->second.onSensorEnter) lua_unref(m_L, ref);
+            for (int ref : it->second.onSensorExit) lua_unref(m_L, ref);
             m_touch.erase(it);
             continue;
         }

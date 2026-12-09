@@ -1,7 +1,7 @@
 #include "CenterTabs.h"
 #include "ImageDocument.h"
 
-#include "Icons.h"
+#include "core/Icons.h"
 #include "TabSwitcher.h"
 #include "scene/SceneDocument.h"
 #include "script/CodeEditor.h"

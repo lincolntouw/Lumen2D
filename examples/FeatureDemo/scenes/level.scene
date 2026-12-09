@@ -110,70 +110,6 @@
             "y": 400
         },
         {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 364,
-            "y": 340,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "solid": true,
-            "w": 24,
-            "x": 604,
-            "y": 260,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 844,
-            "y": 180,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 1168,
-            "y": 280,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 1300,
-            "y": 440,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 1628,
-            "y": 250,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 1918,
-            "y": 330,
-            "z": 2
-        },
-        {
             "image": "assets/crate.png",
             "name": "Crate",
             "physics": true,
@@ -302,6 +238,80 @@
             "x": 2300,
             "y": 400,
             "z": 1
+        },
+        {
+            "children": [
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 364,
+                    "y": 340,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "solid": true,
+                    "w": 24,
+                    "x": 604,
+                    "y": 260,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 844,
+                    "y": 180,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 1168,
+                    "y": 280,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 1300,
+                    "y": 440,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 1628,
+                    "y": 250,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 1918,
+                    "y": 330,
+                    "z": 2
+                }
+            ],
+            "folder": true,
+            "h": 0,
+            "name": "Folder",
+            "w": 0,
+            "x": 0,
+            "y": 0
         }
     ],
     "lumen": 1

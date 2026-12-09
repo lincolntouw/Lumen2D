@@ -4,10 +4,14 @@
 
 #include "TestUtil.h"
 
+#include "core/EntityClass.h"
+#include "core/EntityProperties.h"
+
 #include "core/EntityProperties.h"
 #include "core/Scene.h"
 
 #include <QApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 
 using namespace lumen;
@@ -44,6 +48,11 @@ Entity unusual()
     e.friction = 0.2;
     e.bounciness = 0.7;
     e.lockRotation = true;
+    e.textSelectable = true;
+    e.shape = EntityShape::Polygon;
+    e.points = {QPointF(0.5, 0), QPointF(1, 1), QPointF(0, 0.75)};
+    e.oneWay = true;
+    e.sensor = true;
     return e;
 }
 
@@ -74,6 +83,11 @@ void compareEntities(const Entity& a, const Entity& b)
     QCOMPARE(b.friction, a.friction);
     QCOMPARE(b.bounciness, a.bounciness);
     QCOMPARE(b.lockRotation, a.lockRotation);
+    QCOMPARE(b.textSelectable, a.textSelectable);
+    QCOMPARE(int(b.shape), int(a.shape));
+    QCOMPARE(b.points, a.points);
+    QCOMPARE(b.oneWay, a.oneWay);
+    QCOMPARE(b.sensor, a.sensor);
     QCOMPARE(b.folder, a.folder);
 }
 
@@ -206,9 +220,14 @@ private slots:
         QString error;
         QVERIFY(Project::loadFromFolder(dir, &p, &error));
         QCOMPARE(p.name, "Proj");
+        QVERIFY(p.antialiasing);   // on unless turned off
+        p.antialiasing = false;
         p.name = "Renamed Game";
         p.icon = "assets/icon.png";
         p.startScene = "scenes/level.scene";
+        QVERIFY(!p.destroyFallen);   // off unless turned on
+        p.destroyFallen = true;
+        p.fallenHeight = 1234;
         QVERIFY2(p.save(&error), qPrintable(error));
 
         Project back;
@@ -216,8 +235,56 @@ private slots:
         QCOMPARE(back.name, "Renamed Game");
         QCOMPARE(back.icon, "assets/icon.png");
         QCOMPARE(back.startScene, "scenes/level.scene");
+        QVERIFY(!back.antialiasing);
+        QVERIFY(back.destroyFallen);
+        QCOMPARE(back.fallenHeight, 1234.0);
         QCOMPARE(back.mainScript, "scripts/main.luau");
         QCOMPARE(QDir(back.rootDir), QDir(dir));
+    }
+
+    void classes()
+    {
+        Entity e;
+        QCOMPARE(classOf(e), EntityClass::Entity);
+        reclass(e, EntityClass::Sensor);
+        QVERIFY(e.sensor && !e.folder);
+        QCOMPARE(classOf(e), EntityClass::Sensor);
+        reclass(e, EntityClass::Folder);
+        QVERIFY(e.folder && !e.sensor);
+        Entity folder = makeEntity(EntityClass::Folder);
+        QCOMPARE(folder.w, 0.0);
+        reclass(folder, EntityClass::Entity);   // gets a size, so it can be seen
+        QVERIFY(folder.w > 0 && folder.h > 0 && !folder.folder);
+        EntityClass c;
+        QVERIFY(parseClass("sensor", &c) && c == EntityClass::Sensor);
+        QVERIFY(!parseClass("Part", &c));
+        // Classes aren't Properties-panel checkboxes, but they're still saved.
+        for (const EntityProperty& p : entityProperties())
+            if (QString(p.key) == "folder" || QString(p.key) == "sensor") {
+                QVERIFY(p.in(EntityProperty::Saved));
+                QVERIFY(!p.in(EntityProperty::Editor));
+                QVERIFY(!p.in(EntityProperty::Live));
+            }
+    }
+
+    void tags()
+    {
+        const EntityProperty* p = nullptr;
+        for (const EntityProperty& q : entityProperties())
+            if (QString(q.key) == "tags")
+                p = &q;
+        QVERIFY(p && p->in(EntityProperty::Saved) && p->in(EntityProperty::Editor));
+        Entity e;
+        QVERIFY(p->isDefault(e));
+        QVERIFY(p->fromText(e, " enemy , boss,,enemy ").isEmpty());
+        QCOMPARE(e.tags, QStringList({"enemy", "boss"}));
+        QCOMPARE(p->toText(e), "enemy, boss");
+        const QJsonValue json = p->toJson(e);
+        Entity loaded;
+        p->fromJson(loaded, json);
+        QCOMPARE(loaded.tags, e.tags);
+        p->fromJson(loaded, QJsonArray{"ok", 3, "", "a,b"});   // bad entries are skipped
+        QCOMPARE(loaded.tags, QStringList({"ok"}));
     }
 };
 

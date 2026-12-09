@@ -21,6 +21,7 @@
 #include "EditorDocument.h"
 #include "PropertyProviders.h"
 
+#include "core/EntityClass.h"
 #include "core/Scene.h"
 
 #include <vector>
@@ -32,6 +33,7 @@ class QTreeWidgetItem;
 namespace lumen {
 
 class SceneView;
+struct Project;
 
 class SceneDocument : public EditorDocument
 {
@@ -62,6 +64,10 @@ public slots:
     void addText();
     void addImage(const QString& relativePath = {}, const QPointF& at = {});
     void addFolder();
+    void addSensor();
+    void applyProjectSettings(const Project& project);   // background, game size, antialiasing
+    const Scene& scene() const { return m_scene; }
+    void reclassSelected(EntityClass c);   // "Change Class"
     void duplicateSelected();
     void deleteSelected();
     void cut();
@@ -87,7 +93,6 @@ private:
     void showContextMenu(const QPoint& globalPos);
     void updateActions();
     int targetParent() const;         // where new entities go: a selected folder, else top level
-    QStringList fontChoices() const;  // "Default", the project's font files, then installed fonts
     QList<int> topLevelSelection() const;   // selected ids whose ancestors aren't selected
     // Inserts copies of `source` with new ids and names. Entities whose parent
     // isn't in `source` go under `topParent` (-1: keep their own parent).

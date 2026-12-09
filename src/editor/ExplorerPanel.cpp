@@ -1,6 +1,6 @@
 #include "ExplorerPanel.h"
 
-#include "Icons.h"
+#include "core/Icons.h"
 
 #include <QAbstractFileIconProvider>
 #include <QAction>

@@ -46,6 +46,7 @@ public:
     void setProjectRoot(const QString& root) { m_root = root; m_pixmaps.clear(); update(); }
     void setBackground(const QColor& c) { m_background = c; update(); }
     void setGameSize(const QSize& s) { m_gameSize = s; update(); }
+    void setAntialiasing(bool on) { m_antialiasing = on; update(); }   // the project setting
 
     const QList<int>& selection() const { return m_selection; }   // ids, last = most recent
     void setSelection(const QList<int>& ids);
@@ -125,6 +126,7 @@ private:
 
     QPointF m_camera = QPointF(-40, -40);
     double m_zoom = 1.0;
+    bool m_antialiasing = true;
     QList<int> m_selection;
     int m_hovered = 0;
 

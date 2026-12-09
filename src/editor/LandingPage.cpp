@@ -1,6 +1,6 @@
 #include "LandingPage.h"
 
-#include "Icons.h"
+#include "core/Icons.h"
 #include "RecentProjects.h"
 
 #include "core/Project.h"
@@ -10,7 +10,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
+#include <QImage>
 #include <QMenu>
+#include <QPainter>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -105,15 +107,38 @@ LandingPage::LandingPage(QWidget* parent)
     refreshRecent();
 }
 
+namespace {
+
+// The project's own icon (project.lumen "icon"), fitted into a square;
+// the Lumen2D logo if it has none or it can't be read.
+QIcon projectIcon(const Project& p)
+{
+    if (p.icon.isEmpty())
+        return icons::project();
+    QImage image(p.absolute(p.icon));
+    if (image.isNull())
+        return icons::project();
+    QPixmap square(64, 64);
+    square.fill(Qt::transparent);
+    QPainter painter(&square);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    const QImage fitted = image.scaled(square.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    painter.drawImage(QPoint((64 - fitted.width()) / 2, (64 - fitted.height()) / 2), fitted);
+    return QIcon(square);
+}
+
+} // namespace
+
 void LandingPage::refreshRecent()
 {
     m_recent->clear();
     for (const QString& dir : recent::list()) {
         Project p;
         QString name = QFileInfo(dir).fileName();
-        if (Project::loadFromFolder(dir, &p, nullptr))
+        const bool loaded = Project::loadFromFolder(dir, &p, nullptr);
+        if (loaded)
             name = p.name;
-        auto* item = new QListWidgetItem(icons::project(),
+        auto* item = new QListWidgetItem(loaded ? projectIcon(p) : icons::project(),
                                          name + "\n" + QDir::toNativeSeparators(dir));
         item->setData(PathRole, dir);
         item->setToolTip(dir);

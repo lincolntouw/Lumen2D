@@ -64,6 +64,11 @@ public:
     // frame's impacts (PhysicsWorld::takeHits).
     void dispatchCollisions(const std::vector<PhysicsWorld::Hit>& hits);
 
+    // After the physics step: calls sensor:onSensorEnter / onSensorExit for
+    // this step's Box2D sensor events (PhysicsWorld::takeSensorEvents).
+    void dispatchSensorEvents(const std::vector<PhysicsWorld::SensorEvent>& events);
+    void addSensorCallback(int entityId, int ref, bool onExit);
+
     // A game window was closed or resized (GameSession forwards these).
     enum class WindowEvent { Close, Resize };
     void windowEvent(int windowId, WindowEvent kind, QSize size = {});
@@ -111,6 +116,7 @@ private:
     {
         std::vector<int> onTouch, onTouchEnd;   // registry refs
         std::vector<int> onCollide;
+        std::vector<int> onSensorEnter, onSensorExit;
         std::set<int> touching;                 // ids overlapping last frame
     };
     std::map<int, TouchHandlers> m_touch;      // entity id -> handlers

@@ -10,6 +10,7 @@
 #include "CodeEditorText.h"
 #include "ScriptAnalyzer.h"
 
+#include "core/Icons.h"
 #include "core/Theme.h"
 
 #include <QAbstractItemView>
@@ -24,6 +25,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QSet>
 #include <QScreen>
 #include <QScrollBar>
 #include <QStandardItemModel>
@@ -65,19 +67,19 @@ enum CompletionRole {
     DocRole,
 };
 
-// Letter + colour of the little badge in front of each suggestion.
-std::pair<QChar, QColor> badgeFor(int kind)
+// Icon + colour in front of each suggestion (core/Icons.cpp).
+std::pair<const char*, QColor> badgeFor(int kind)
 {
     const theme::Colors& c = theme::colors();
     switch (kind) {
-    case ApiEntry::Function: return {'f', c.synFunction};
-    case ApiEntry::Method:   return {'m', c.synFunction};
-    case ApiEntry::Property: return {'p', c.accent};
-    case ApiEntry::Field:    return {'p', c.accent};
-    case ApiEntry::Library:  return {'L', c.synBuiltin};
-    case ApiEntry::Class:    return {'C', c.synNumber};
-    case ApiEntry::Keyword:  return {'k', c.synKeyword};
-    default:                 return {'v', c.dimText};
+    case ApiEntry::Function: return {"function", c.synFunction};
+    case ApiEntry::Method:   return {"method", c.synFunction};
+    case ApiEntry::Property: return {"property", c.accent};
+    case ApiEntry::Field:    return {"property", c.accent};
+    case ApiEntry::Library:  return {"library", c.synBuiltin};
+    case ApiEntry::Class:    return {"class", c.synNumber};
+    case ApiEntry::Keyword:  return {"keyword", c.synKeyword};
+    default:                 return {"variable", c.dimText};
     }
 }
 
@@ -100,20 +102,11 @@ public:
         p->save();
         p->fillRect(option.rect, selected ? c.accent : c.base);
 
-        // badge
-        const auto [letter, color] = badgeFor(index.data(KindRole).toInt());
+        // kind icon
+        const auto [icon, color] = badgeFor(index.data(KindRole).toInt());
         const int h = option.rect.height();
-        const QRect badge(option.rect.left() + 4, option.rect.top() + (h - 14) / 2, 14, 14);
-        p->setRenderHint(QPainter::Antialiasing);
-        p->setPen(Qt::NoPen);
-        p->setBrush(selected ? QColor(255, 255, 255, 60) : QColor(color.red(), color.green(), color.blue(), 50));
-        p->drawRoundedRect(badge, 3, 3);
-        QFont small = option.font;
-        small.setBold(true);
-        small.setPointSizeF(option.font.pointSizeF() * 0.8);
-        p->setFont(small);
-        p->setPen(selected ? QColor(Qt::white) : color);
-        p->drawText(badge, Qt::AlignCenter, QString(letter));
+        const QRect badge(option.rect.left() + 4, option.rect.top() + (h - 16) / 2, 16, 16);
+        icons::get(icon, selected ? QColor(Qt::white) : color).paint(p, badge);
 
         // name
         p->setFont(option.font);
@@ -386,8 +379,11 @@ void CodeEditor::keyPressEvent(QKeyEvent* e)
         return;
     }
 
-    if (handleAutoClose(e))
+    if (handleAutoClose(e)) {
+        if (e->text() == "{" || e->text() == ",")
+            maybeShowTableKeys();
         return;
+    }
 
     const EditorSettings& s = EditorSettings::instance();
     const bool multiLineSelection = textCursor().hasSelection()
@@ -409,6 +405,7 @@ void CodeEditor::keyPressEvent(QKeyEvent* e)
     case Qt::Key_Enter:
         if (!(e->modifiers() & Qt::ShiftModifier)) {
             insertNewlineWithIndent();
+            maybeShowTableKeys();
             return;
         }
         break;
@@ -436,6 +433,10 @@ void CodeEditor::afterTyping(QKeyEvent* e)
     const bool typedWordChar = !typed.isEmpty() && (isIdentChar(typed.back()) || typed.back() == '.' || typed.back() == ':');
     if (typedWordChar && !(e->modifiers() & Qt::ControlModifier))
         updateCompletions(false);
+    else if (typed == "{" || typed == "," || typed == " ") {
+        m_completer->popup()->hide();
+        maybeShowTableKeys();
+    }
     else if (e->key() == Qt::Key_Backspace && m_completer->popup()->isVisible())
         updateCompletions(false);
     else if (!typed.isEmpty())
@@ -640,6 +641,61 @@ void CodeEditor::showCompletions()
     updateCompletions(true);
 }
 
+namespace {
+
+// Keys already written in the table being typed: `name =` at its top level,
+// scanning back from the cursor to the table's unclosed {. Rough (strings
+// with braces confuse it), which is fine for leaving out suggestions.
+QSet<QString> keysAlreadyInTable(const QString& before)
+{
+    int depth = 0, open = -1;
+    for (int i = int(before.size()) - 1; i >= 0; --i) {
+        const QChar c = before[i];
+        if (c == '}' || c == ')' || c == ']') ++depth;
+        else if (c == '(' || c == '[') { if (depth == 0) return {}; --depth; }
+        else if (c == '{') { if (depth == 0) { open = i; break; } --depth; }
+    }
+    QSet<QString> keys;
+    if (open < 0)
+        return keys;
+    static const QRegularExpression key(R"((?:^|[{,;\s])([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=))");
+    const QString inside = before.mid(open);
+    // Only top-level keys: blank out nested {...} first.
+    QString flat = inside;
+    int d = 0;
+    for (int i = 1; i < flat.size(); ++i) {
+        const QChar c = flat[i];
+        if (c == '{' || c == '(' || c == '[') ++d;
+        if (d > 0) flat[i] = ' ';
+        if ((c == '}' || c == ')' || c == ']') && d > 0) --d;
+    }
+    for (auto it = key.globalMatch(flat); it.hasNext();)
+        keys.insert(it.next().captured(1));
+    return keys;
+}
+
+} // namespace
+
+void CodeEditor::maybeShowTableKeys()
+{
+    const EditorSettings& s = EditorSettings::instance();
+    if (!m_luau || !s.autocomplete || !s.tableKeySuggestions)
+        return;
+    const QTextCursor cursor = textCursor();
+    const QString lineBefore = cursor.block().text().left(cursor.positionInBlock());
+    if (inCommentOrString(lineBefore))
+        return;
+    const QString before = toPlainText().left(cursor.position());
+    QString trimmed = before;
+    while (!trimmed.isEmpty() && trimmed.back().isSpace())
+        trimmed.chop(1);
+    if (trimmed.isEmpty() || (trimmed.back() != '{' && trimmed.back() != ',' && trimmed.back() != ';'))
+        return;   // e.g. a space after a value: not a new key
+    const ScriptAnalyzer::Call call = analyzer().callAt(before);
+    if (call.valid && call.atTableKey)
+        updateCompletions(true);
+}
+
 void CodeEditor::updateCompletions(bool forced)
 {
     QAbstractItemView* popup = m_completer->popup();
@@ -680,6 +736,11 @@ void CodeEditor::updateCompletions(bool forced)
             // world.spawn({ na| -> the fields of EntityProps
             entries = a.membersOf(call.tableType);
             m_completingTableKey = true;
+            // Leave out keys this table already has.
+            const QSet<QString> used = keysAlreadyInTable(beforeWord);
+            entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const ApiEntry& e) {
+                return used.contains(e.name);
+            }), entries.end());
         } else {
             if (!forced && prefix.size() < 2) {
                 popup->hide();
@@ -692,19 +753,33 @@ void CodeEditor::updateCompletions(bool forced)
     std::sort(entries.begin(), entries.end(), [](const ApiEntry& x, const ApiEntry& y) {
         return x.name.compare(y.name, Qt::CaseInsensitive) < 0;
     });
+    // The word being typed shows up as a "word"; don't suggest it back.
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const ApiEntry& e) {
+        return e.kind == ApiEntry::Variable && e.type.isEmpty() && e.name == prefix;
+    }), entries.end());
 
-    m_completionModel->clear();
-    for (const ApiEntry& e : entries) {
-        // The word being typed shows up as a "word"; don't suggest it back.
-        if (e.kind == ApiEntry::Variable && e.type.isEmpty() && e.name == prefix)
-            continue;
-        auto* item = new QStandardItem(e.name);
-        item->setData(int(e.kind), KindRole);
-        item->setData(e.detail(), DetailRole);
-        item->setData(e.signature(), SignatureRole);
-        item->setData(e.doc, DocRole);
-        item->setEditable(false);
-        m_completionModel->appendRow(item);
+    // Only refill the list when the suggestions themselves changed (usually
+    // just the prefix did). Clearing it every key made the popup shrink and
+    // regrow: the flicker.
+    QString key;
+    for (const ApiEntry& e : entries)
+        key += e.name + QChar(int(e.kind) + 1) + e.detail() + QChar(0);
+    if (key != m_completionKey) {
+        m_completionKey = key;
+        popup->setUpdatesEnabled(false);
+        const QSignalBlocker quiet(m_completer);
+        m_completionModel->setRowCount(int(entries.size()));
+        for (int i = 0; i < int(entries.size()); ++i) {
+            const ApiEntry& e = entries[i];
+            auto* item = new QStandardItem(e.name);
+            item->setData(int(e.kind), KindRole);
+            item->setData(e.detail(), DetailRole);
+            item->setData(e.signature(), SignatureRole);
+            item->setData(e.doc, DocRole);
+            item->setEditable(false);
+            m_completionModel->setItem(i, item);
+        }
+        popup->setUpdatesEnabled(true);
     }
 
     m_completer->setCompletionPrefix(prefix);
@@ -715,9 +790,14 @@ void CodeEditor::updateCompletions(bool forced)
     }
     popup->setCurrentIndex(m_completer->completionModel()->index(0, 0));
 
-    QRect rect = cursorRect();
+    // Anchored at the start of the word, so the list stays put while you type.
+    QTextCursor wordStart = cursor;
+    wordStart.setPosition(cursor.position() - int(prefix.size()));
+    QRect rect = cursorRect(wordStart);
     rect.translate(viewportMargins().left(), 0);
-    rect.setWidth(qBound(260, popup->sizeHintForColumn(0) + 180, 460));
+    const int width = qBound(260, popup->sizeHintForColumn(0) + 180, 460);
+    // Keep the width it opened with (no wobble as the list gets shorter).
+    rect.setWidth(popup->isVisible() ? std::max(width, popup->width()) : width);
     m_completer->complete(rect);
     showDocFor(popup->currentIndex());
 }

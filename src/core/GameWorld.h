@@ -11,7 +11,11 @@
 //   4. document it in docs/SCRIPTING_API.md and editor/resources/api/lumen.d.luau
 //      (tests/test_scene.cpp checks that it saves and loads).
 
+#include "core/Particles.h"
+
 #include <QColor>
+#include <optional>
+#include <QList>
 #include <QPointF>
 #include <QRectF>
 #include <QString>
@@ -23,6 +27,10 @@ namespace lumen {
 // Where an entity's text sits in its box, per axis: left/top, centre, right/bottom.
 // Values match Enum.XAlignment / Enum.YAlignment in scripts (api/Enum.cpp).
 enum class TextAlign { Start = 0, Center = 1, End = 2 };
+
+// The entity's outline, for drawing, overlaps and physics. Values match
+// Enum.Shape in scripts. The box (x, y, w, h) is always the bounding box.
+enum class EntityShape { Box = 0, Circle = 1, Polygon = 2 };
 
 // Horizontal names: "left", "center", "right"; vertical: "top", "center", "bottom".
 QString textAlignName(TextAlign a, bool horizontal);
@@ -53,6 +61,14 @@ struct Entity
     TextAlign textXAlign = TextAlign::Center;
     TextAlign textYAlign = TextAlign::Center;
     int z = 0;                    // draw order: higher draws on top
+    bool textSelectable = false;  // the player can select the text with the mouse and copy it (Ctrl+C)
+
+    // Shape. Circle: diameter = the box's smaller side, centred. Polygon: up
+    // to 8 corners as fractions of the box (0,0 = top-left, 1,1 = bottom-right),
+    // made convex (its convex hull).
+    EntityShape shape = EntityShape::Box;
+    QList<QPointF> points;
+    QStringList tags;             // "enemy", "coin": world.findTagged / entity:hasTag
 
     // Physics (core/PhysicsWorld.cpp runs these on Box2D). Collision shapes
     // are the entity's (rotated) box.
@@ -66,6 +82,8 @@ struct Entity
     double bounciness = 0;        // 0 = thud, 1 = bounces back to the same height
     double angularVelocity = 0;   // degrees per second, clockwise
     bool lockRotation = false;    // physics never rotates it (players)
+    bool oneWay = false;          // solid only from above (its top side): jump up through, land on it
+    bool sensor = false;          // never blocks or pushes anything, but still detects (onTouch, world.query)
     bool onGround = false;        // set by the engine: standing on something solid
 
     // Hierarchy. Positions are always world positions: a parent doesn't move
@@ -98,6 +116,7 @@ public:
     Entity* find(int id);
     Entity* findByName(const QString& name);
     bool destroy(int id);                                 // and its descendants
+    int destroyFallen();                                  // bodies below fallenHeight; returns how many
     std::vector<const Entity*> children(int id) const;    // spawn order
     bool isAncestor(int ancestor, int id) const;          // is ncestor above id?
     // Re-parents id under parent (0 = none). False if that would make a loop.
@@ -108,10 +127,15 @@ public:
     std::vector<const Entity*> drawOrder() const;   // sorted by z, then spawn order
 
     QColor background = QColor("#1e1e24");
+    bool antialiasing = true;   // project setting / game.window.antialiasing (EntityPainter: setEntityRenderHints)
     QPointF camera;          // world position shown at the top-left of the view
     double zoom = 1.0;
     CameraRig cameraRig;
     QPointF gravity;         // pixels/s^2 applied to physics bodies, e.g. (0, 900)
+    ParticleSystem particles;   // world.burst (core/Particles.h)
+    // Physics / anchored bodies whose top goes below this y are destroyed
+    // (project "Destroy fallen entities", world.setFallenHeight). Off if unset.
+    std::optional<double> fallenHeight;
 
 private:
     std::map<int, Entity> m_entities;   // map keeps references stable

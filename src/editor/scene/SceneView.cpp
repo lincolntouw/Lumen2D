@@ -307,8 +307,7 @@ void SceneView::paintEvent(QPaintEvent*)
 void SceneView::paintEntities(QPainter& p)
 {
     p.save();
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 1.0);
+    setEntityRenderHints(p, m_antialiasing, m_zoom);
     p.scale(m_zoom, m_zoom);
     p.translate(-m_camera);
     std::vector<int> order(m_scene->entities.size());

@@ -40,6 +40,14 @@ struct GameWindowState
     QColor background;
 };
 
+// A Qt widget a script made with window:add (api/Widget.cpp).
+struct GameWidget
+{
+    QPointer<QWidget> widget;   // null once its window closed (and deleted it)
+    int windowId = 0;
+    int kind = 0;               // Enum.Widget value
+};
+
 class GameSession : public QObject
 {
     Q_OBJECT
@@ -91,6 +99,14 @@ public:
     int createWindow();                  // Window.new(): an empty top-level window
     void requestQuit();                  // game.window:close()
 
+    // Widgets made by scripts (window:add). Deleted when the game stops.
+    // game.window's widgets sit on top of the GameView the game is drawn in.
+    void setView(QWidget* view) { m_view = view; }
+    QWidget* widgetParent(int windowId);  // null if the window is gone (or has no view)
+    int addWidget(QWidget* widget, int windowId, int kind);
+    GameWidget* widget(int id);           // null if unknown
+    void removeWidget(int id);            // deletes it
+
 signals:
     void started();
     void stopped();
@@ -123,6 +139,11 @@ private:
     QWidget* m_hostWindow = nullptr;
     std::map<int, GameWindowState> m_windows;
     int m_nextWindowId = 2;
+    QPointer<QWidget> m_view;
+    std::map<int, GameWidget> m_widgets;
+    int m_nextWidgetId = 1;
+    void deleteWidgets();
+    void removeWidgetsOf(int windowId);
 };
 
 } // namespace lumen

@@ -7,6 +7,7 @@ add_library(lumen_core STATIC
     Project.h           Project.cpp
     BuildInfo.h         BuildInfo.cpp
     GameWorld.h         GameWorld.cpp
+    Particles.h         Particles.cpp
     EntityProperties.h  EntityProperties.cpp
     InputState.h
     GameSession.h       GameSession.cpp
@@ -26,10 +27,16 @@ add_library(lumen_core STATIC
     Physics.h           Physics.cpp
     PhysicsWorld.h      PhysicsWorld.cpp
     api/Joint.cpp
+    api/Widget.cpp
     GameView.h          GameView.cpp
     EntityPainter.h     EntityPainter.cpp
     Theme.h             Theme.cpp
+    Icons.h             Icons.cpp
+    EntityClass.h       EntityClass.cpp
+    EntityPropertyRows.h EntityPropertyRows.cpp
     widgets/OutputView.h    widgets/OutputView.cpp
+    widgets/PropertyRows.h
+    widgets/PropertiesPanel.h widgets/PropertiesPanel.cpp
     widgets/LiveExplorer.h  widgets/LiveExplorer.cpp
     widgets/CommandBar.h    widgets/CommandBar.cpp
     resources/core.qrc
@@ -42,5 +49,5 @@ target_compile_definitions(lumen_core PUBLIC
     LUMEN_VERSION="${PROJECT_VERSION}")
 
 target_link_libraries(lumen_core
-    PUBLIC  Qt6::Core Qt6::Gui Qt6::Widgets
+    PUBLIC  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg
     PRIVATE Luau.VM Luau.Compiler box2d)

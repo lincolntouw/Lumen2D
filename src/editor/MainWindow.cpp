@@ -3,10 +3,11 @@
 #include "CenterTabs.h"
 #include "EditorSettings.h"
 #include "ExplorerPanel.h"
-#include "Icons.h"
+#include "core/Icons.h"
 #include "LandingPage.h"
 #include "NewProjectDialog.h"
-#include "PropertiesPanel.h"
+#include "core/widgets/PropertiesPanel.h"
+#include "PropertyProviders.h"
 #include "RecentProjects.h"
 #include "SettingsDialog.h"
 #include "ViewportPanel.h"
@@ -119,6 +120,7 @@ void MainWindow::createDocks()
 {
     m_explorer = new ExplorerPanel;
     m_properties = new PropertiesPanel;
+    m_properties->setPathProvider(propertiesFor);
     m_output = new OutputView;
     m_output->setLinksEnabled(true);
     connect(m_output, &OutputView::locationClicked, this, &MainWindow::openScriptLocation);
@@ -876,6 +878,9 @@ void MainWindow::reloadProjectSettings()
     m_project = p;
     m_viewport->setProjectBackground(p.background);
     m_tabs->reloadIfUnmodified(p.projectFilePath());
+    for (EditorDocument* doc : m_tabs->editorDocuments())
+        if (auto* scene = qobject_cast<SceneDocument*>(doc))
+            scene->applyProjectSettings(p);
     updateTitle();
     log().system("Project settings updated");
 }

@@ -9,6 +9,7 @@
 // below, call it in LuauRuntime.cpp, add it to src/core/CMakeLists.txt, then
 // document it in src/editor/resources/api/lumen.d.luau and docs/SCRIPTING_API.md.
 
+#include "core/Particles.h"
 #include "core/GameWorld.h"
 #include "core/LuauRuntime.h"
 
@@ -55,11 +56,16 @@ void pushColor(lua_State* L, const QColor& c);
 QColor checkColor(lua_State* L, int idx);
 
 // ---- Enum (Enum.cpp) ----
-enum class EnumId { XAlignment, YAlignment };   // same order as enumDefs() in Enum.cpp
+enum class EnumId { XAlignment, YAlignment, Shape, Widget };   // same order as enumDefs() in Enum.cpp
 void pushEnumItem(lua_State* L, EnumId e, int value);
 // The value of an Enum item of `e` at `idx` (its name as a string works too,
 // any case). Errors otherwise, naming the property `what`.
 int checkEnumItem(lua_State* L, int idx, EnumId e, const char* what);
+
+// ---- particles (World.cpp): world.burst / entity:burst ----
+// Reads a burst options table at `idx` (may be nil). `at` is the default
+// position (x / y in the table win); `screenSpace` the default for that.
+BurstOptions checkBurstOptions(lua_State* L, int idx, QPointF at, bool screenSpace);
 
 // ---- bindings shared by two libraries (World.cpp, used by Camera.cpp) ----
 int worldSetCamera(lua_State* L);
@@ -77,6 +83,8 @@ void registerTask(lua_State* L);
 void registerColor(lua_State* L);
 void registerWindow(lua_State* L);   // after registerGame (adds game.window)
 void registerJoint(lua_State* L);
+void registerWidget(lua_State* L);
+int windowAddWidget(lua_State* L, int windowId);   // window:add (Widget.cpp); args at 2, 3
 void registerEnum(lua_State* L);
 
 } // namespace lumen::api

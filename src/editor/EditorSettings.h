@@ -29,6 +29,7 @@ public:
     bool useTabs = false;            // indent with \t instead of spaces
     int indentWidth = 4;             // spaces per indent / visual tab width
     bool autocomplete = true;
+    bool tableKeySuggestions = true; // open the list of allowed keys right after { , or a new line in a typed table
     bool wordWrap = false;
     bool autoClose = true;           // type ( [ { " ' and get the closing one too
 

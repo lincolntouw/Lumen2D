@@ -3,6 +3,8 @@
 // checker's view of the API.
 
 #include "TestUtil.h"
+#include "editor/EditorSettings.h"
+#include "core/PhysicsWorld.h"
 
 #include "ImageDocument.h"
 #include "NewProjectDialog.h"
@@ -11,7 +13,15 @@
 #include "script/CodeEditor.h"
 #include "script/TypeChecker.h"
 
+#include "core/EntityClass.h"
+#include "core/GameSession.h"
+#include "core/GameWorld.h"
+#include "core/widgets/LiveExplorer.h"
+#include "core/widgets/PropertiesPanel.h"
+
+#include <QAbstractProxyModel>
 #include <QApplication>
+#include <QTreeWidget>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTextBlock>
@@ -345,6 +355,205 @@ private slots:
         QVERIFY(!errorsIn("world.spwn({})\n").isEmpty());
         QVERIFY(!errorsIn("local n: number = \"hi\"\n").isEmpty());
         QVERIFY(!errorsIn("print(Enum.XAlignment.Middle)\n").isEmpty());
+    }
+
+    void sceneClasses()
+    {
+        // Folder / sensor are a class (a drop-down and "Change Class"), not checkboxes.
+        const QString dir = makeProject(tmp, "Classes", {{"scenes/a.scene",
+            R"JSON({ "lumen": 1, "entities": [ { "name": "A", "x": 0, "y": 0 } ] })JSON"}});
+        SceneDocument doc(QDir(dir).filePath("scenes/a.scene"), dir);
+        QString error;
+        QVERIFY2(doc.load(&error), qPrintable(error));
+        doc.selectAll();
+
+        auto rowNamed = [](const QList<PropertyGroup>& groups, const QString& name) -> const PropertyRow* {
+            for (const auto& g : groups)
+                for (const auto& r : g.rows)
+                    if (r.name == name)
+                        return &r;
+            return nullptr;
+        };
+        QList<PropertyGroup> groups = doc.propertyGroups();
+        QVERIFY(!rowNamed(groups, "Folder"));
+        QVERIFY(!rowNamed(groups, "Sensor"));
+        const PropertyRow* cls = rowNamed(groups, "Class");
+        QVERIFY(cls);
+        QCOMPARE(cls->value, "Entity");
+        QCOMPARE(cls->choices, QStringList({"Entity", "Folder", "Sensor"}));
+
+        PropertyEditResult r;
+        QVERIFY(cls->set("Sensor", r));
+        groups = doc.propertyGroups();
+        QCOMPARE(rowNamed(groups, "Class")->value, "Sensor");
+        QVERIFY(doc.scene().entities.front().sensor);
+
+        doc.reclassSelected(EntityClass::Folder);
+        QVERIFY(doc.scene().entities.front().folder);
+        QVERIFY(!doc.scene().entities.front().sensor);
+        groups = doc.propertyGroups();
+        QCOMPARE(groups.first().title, "Folder");
+        QCOMPARE(rowNamed(groups, "Class")->value, "Folder");
+        QVERIFY(!rowNamed(groups, "Color"));   // folders only have a name
+        doc.undo();
+        QVERIFY(doc.scene().entities.front().sensor);
+    }
+
+    void liveExplorer()
+    {
+        const QString dir = makeProject(tmp, "Live", {{"scripts/main.luau", R"LUA(
+local f = world.spawn({ name = "Stuff", className = "Folder" })
+world.spawn({ name = "Coin", parent = f, shape = "circle" })
+local p = world.spawn({ name = "Player", x = 0 })
+world.spawn({ name = "Hat", parent = p })
+world.spawn({ name = "Zone", className = "Sensor" })
+local door = world.spawn({ name = "Door", x = 300, y = 0, w = 10, h = 60, physics = true })
+Joint.hinge(door, nil, { x = 305, y = 0 })
+game.onUpdate(function(dt) p.x += 100 * dt end)
+)LUA"}});
+        GameSession s;
+        QVERIFY(startProject(s, dir));
+        LiveExplorer live(&s);
+        live.refreshNow();
+        QTreeWidget* tree = live.entityTree();
+        auto item = [&](const QString& name) -> QTreeWidgetItem* {
+            const auto found = tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
+            return found.isEmpty() ? nullptr : found.first();
+        };
+        QVERIFY(item("Stuff") && item("Player") && item("Coin") && item("Zone"));
+        QVERIFY(!item("Stuff")->isExpanded());    // folders start collapsed
+        QVERIFY(item("Player")->isExpanded());    // other parents open
+        QCOMPARE(item("Zone")->text(1), "Sensor");
+        QVERIFY(!item("Coin")->icon(0).isNull());
+
+        // The user's choice survives the tree being rebuilt.
+        item("Stuff")->setExpanded(true);
+        s.runCommand("world.spawn({ name = \"New\" })");
+        live.refreshNow();
+        QVERIFY(item("New"));
+        QVERIFY(item("Stuff")->isExpanded());
+
+        // Studio's property rows, values updated in place.
+        tree->setCurrentItem(item("Player"));
+        auto* props = live.properties()->findChild<QTreeWidget*>();
+        auto propItem = [&](const QString& name) -> QTreeWidgetItem* {
+            const auto found = props->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
+            return found.isEmpty() ? nullptr : found.first();
+        };
+        QVERIFY(propItem("Class"));
+        QCOMPARE(propItem("Class")->text(1), "Entity");
+        QVERIFY(!propItem("Folder") && !propItem("Sensor"));
+        QTreeWidgetItem* x = propItem("X");
+        QVERIFY(x);
+        const QString before = x->text(1);
+        run(s, 0.5);
+        live.refreshNow();
+        QCOMPARE(propItem("X"), x);   // same row, not rebuilt
+        QVERIFY2(x->text(1) != before, qPrintable(x->text(1)));
+
+        // Editing a row changes the running game.
+        const PropertyRow* name = live.properties()->rowFor(propItem("Name"));
+        PropertyEditResult r;
+        QVERIFY(name && name->set("Hero", r));
+        QVERIFY(s.world().findByName("Hero"));
+        QVERIFY(propItem("Tags"));
+        const PropertyRow* tags = live.properties()->rowFor(propItem("Tags"));
+        QVERIFY(tags && tags->set("enemy, boss", r));
+        QCOMPARE(s.world().findByName("Hero")->tags, QStringList({"enemy", "boss"}));
+
+        // Joints: under their own collapsed item, with live, editable rows.
+        QTreeWidgetItem* joints = item("Joints");
+        QVERIFY(joints);
+        QVERIFY(!joints->isExpanded());
+        QTreeWidgetItem* hinge = item("Hinge: Door - (world)");
+        QVERIFY(hinge);
+        tree->setCurrentItem(hinge);
+        QVERIFY(propItem("Kind"));
+        QCOMPARE(propItem("Kind")->text(1), "hinge");
+        const PropertyRow* motor = live.properties()->rowFor(propItem("Motor speed"));
+        QVERIFY(motor && motor->set("90", r));
+        const int handle = s.physics().listJoints().front().handle;
+        QVERIFY(std::abs(s.physics().jointMotorSpeed(handle) - 90) < 0.01);
+        s.runCommand("world.find(\"Door\"):destroy()");
+        live.refreshNow();
+        QVERIFY(!item("Joints"));   // the joint went with its entity
+    }
+
+    void autocompleteDoesNotFlicker()
+    {
+        reset("", 0);
+        type(ed, "wo");
+        QAbstractItemView* popup = nullptr;
+        for (QWidget* w : QApplication::topLevelWidgets())
+            if (w->objectName() == "CompleterPopup")
+                popup = qobject_cast<QAbstractItemView*>(w);
+        QVERIFY(popup);
+        QVERIFY(popup->isVisible());
+        auto* proxy = qobject_cast<QAbstractProxyModel*>(popup->model());
+        QVERIFY(proxy && proxy->sourceModel());
+        int refills = 0;
+        connect(proxy->sourceModel(), &QAbstractItemModel::rowsRemoved, this, [&] { ++refills; });
+        connect(proxy->sourceModel(), &QAbstractItemModel::modelReset, this, [&] { ++refills; });
+        const int x = popup->x();
+        int hidden = 0;
+        for (QChar c : QString("rl")) {
+            type(ed, QString(c));
+            hidden += !popup->isVisible();
+            QCOMPARE(popup->x(), x);   // anchored at the word, doesn't follow the cursor
+        }
+        QCOMPARE(hidden, 0);
+        QCOMPARE(refills, 0);          // the list is filtered, not refilled
+        QVERIFY(popup->model()->rowCount() >= 1);
+        key(ed, Qt::Key_Escape);
+    }
+
+    void tableKeySuggestions()
+    {
+        QAbstractItemView* popup = nullptr;
+        for (QWidget* w : QApplication::topLevelWidgets())
+            if (w->objectName() == "CompleterPopup")
+                popup = qobject_cast<QAbstractItemView*>(w);
+        QVERIFY(popup);
+        auto names = [&] {
+            QStringList out;
+            for (int i = 0; i < popup->model()->rowCount(); ++i)
+                out << popup->model()->index(i, 0).data().toString();
+            return out;
+        };
+        EditorSettings& s = EditorSettings::instance();
+        const bool was = s.tableKeySuggestions;
+        s.tableKeySuggestions = true;
+
+        reset("", 0);
+        type(ed, "world.spawn({");
+        QVERIFY(popup->isVisible());               // nothing typed yet, keys listed
+        QVERIFY(names().contains("name"));
+        QVERIFY(names().contains("tags"));
+        key(ed, Qt::Key_Escape);
+        type(ed, "name = \"a\",");
+        QVERIFY(popup->isVisible());               // a new key again
+        QVERIFY(!names().contains("name"));        // already written
+        QVERIFY(names().contains("x"));
+        key(ed, Qt::Key_Escape);
+        type(ed, " x = 1 ");
+        QVERIFY(!popup->isVisible());              // a space after a value isn't a new key
+
+        // Typed option tables of other calls too.
+        reset("", 0);
+        type(ed, "Joint.chain(a, nil, {");
+        QVERIFY(popup->isVisible());
+        QVERIFY(names().contains("links"));
+        key(ed, Qt::Key_Escape);
+
+        // Off: nothing until you type a letter.
+        s.tableKeySuggestions = false;
+        reset("", 0);
+        type(ed, "world.spawn({");
+        QVERIFY(!popup->isVisible());
+        type(ed, "na");
+        QVERIFY(popup->isVisible());
+        key(ed, Qt::Key_Escape);
+        s.tableKeySuggestions = was;
     }
 };
 

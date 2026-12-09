@@ -74,6 +74,10 @@ type EntityProps = {
     parent: Entity?,
     --- Only holds children: not drawn, no physics, skipped by world.query. Default false.
     folder: boolean?,
+    --- "Entity", "Folder" or "Sensor" (sets folder / sensor). Default "Entity".
+    className: string?,
+    --- Labels for finding it again: { "enemy", "flying" }. See world.findTagged and entity:hasTag.
+    tags: { string }?,
     --- Heavier bodies push lighter ones further. Must be > 0. Default 1.
     mass: number?,
     --- How quickly it stops sliding on the ground: 0 = ice, 1 = normal. Default 1.
@@ -84,6 +88,80 @@ type EntityProps = {
     angularVelocity: number?,
     --- Physics never rotates it (use it for players). Default false.
     lockRotation: boolean?,
+    --- Enum.Shape.Box, Circle or Polygon (or "circle" etc.): the outline used for drawing and physics. A circle fits the smaller side of the box. Default Box.
+    shape: (EnumItem | string)?,
+    --- Polygon corners as fractions of the box, e.g. { {0.5, 0}, {1, 1}, {0, 1} } for a triangle. 3 to 8 points; the shape is their convex hull.
+    points: { { number } }?,
+    --- Solid only from above: things jump up through it and land on it (turns with rotation). Default false.
+    oneWay: boolean?,
+    --- Detects (onTouch, world.query) but never blocks anything: triggers, pickups, zones. Default false.
+    sensor: boolean?,
+    --- The player can select and copy the text with the mouse. Default false.
+    textSelectable: boolean?,
+}
+
+--- What world.raycast hit.
+type RaycastHit = {
+    --- The entity hit.
+    entity: Entity,
+    --- Where the ray hit, in world pixels.
+    x: number,
+    --- Where the ray hit, in world pixels.
+    y: number,
+    --- The surface direction at the hit (unit vector), e.g. (0, -1) on top of a floor.
+    normalX: number,
+    --- The surface direction at the hit (unit vector).
+    normalY: number,
+    --- Pixels from the ray's start.
+    distance: number,
+    --- 0 at the start of the ray, 1 at its end.
+    fraction: number,
+}
+
+--- Options for world.raycast and world.raycastAll.
+type RaycastOptions = {
+    --- An entity (or a list) the ray passes through, e.g. the one casting it.
+    ignore: (Entity | { Entity })?,
+    --- Also hit sensor entities. Default false.
+    sensors: boolean?,
+}
+
+--- Properties for window:add. Each kind uses the ones that make sense for it.
+type WidgetProps = {
+    x: number?,
+    y: number?,
+    --- Width in pixels (default: what fits the content).
+    w: number?,
+    --- Height in pixels (default: what fits the content).
+    h: number?,
+    visible: boolean?,
+    enabled: boolean?,
+    --- Label / Button / CheckBox / TextBox text; ProgressBar format ("%p%" = percent).
+    text: string?,
+    --- TextBox: grey hint shown while empty.
+    placeholder: string?,
+    --- TextBox: hide what's typed.
+    password: boolean?,
+    --- TextBox: most characters allowed.
+    maxLength: number?,
+    --- CheckBox: ticked.
+    checked: boolean?,
+    --- Slider / ProgressBar value (whole numbers, clamped to min..max).
+    value: number?,
+    min: number?,
+    max: number?,
+    --- Dropdown / List choices.
+    items: { string }?,
+    --- Dropdown / List: the chosen item, from 1 (0 = none).
+    selected: number?,
+    --- Text size in pixels.
+    fontSize: number?,
+    --- Text colour.
+    textColor: (string | Color)?,
+    --- Label: Enum.XAlignment item or name.
+    align: (EnumItem | string)?,
+    --- Shown when the mouse rests on it.
+    tooltip: string?,
 }
 
 --- Where a collision happened and how hard. See entity:onCollide.
@@ -100,7 +178,105 @@ type CollisionInfo = {
     y: number,
 }
 
---- Options for Joint.hinge and Joint.weld. All are optional.
+--- Options for world.burst and entity:burst. All are optional (world.burst needs x and y).
+type BurstOptions = {
+    --- Where, in world coordinates (window pixels if screenSpace). entity:burst: its centre.
+    x: number?,
+    --- Where, in world coordinates (window pixels if screenSpace). entity:burst: its centre.
+    y: number?,
+    --- How many particles. Default 20.
+    count: number?,
+    --- A colour, or a list to pick from at random: { "#ffd54f", "#ff7043" }. Default gold.
+    color: (string | Color | { string | Color })?,
+    --- The colour they turn into over their life. Default: they keep their colour.
+    endColor: (string | Color)?,
+    --- Pixels per second (each gets 40% to 100% of it). Default 180.
+    speed: number?,
+    --- Direction in degrees, clockwise from right: 0 = right, 90 = down, -90 = up. Default -90.
+    angle: number?,
+    --- How wide a cone around angle, in degrees: 360 = every way, 30 = a narrow jet. Default 360.
+    spread: number?,
+    --- Seconds each lives (60% to 100% of it). Default 0.6.
+    life: number?,
+    --- Size in pixels at the start. Default 6.
+    size: number?,
+    --- Size in pixels at the end. Default 0 (they shrink away).
+    endSize: number?,
+    --- Times the world gravity: 0 = float, 1 = fall like bodies. Default 1.
+    gravity: number?,
+    --- Air resistance: 0 = none, 3 = slows down fast. Default 0.
+    drag: number?,
+    --- "circle" (default) or "square" (spinning confetti).
+    shape: string?,
+    --- Fade out over their life. Default true.
+    fade: boolean?,
+    --- In window pixels, over the HUD. Default false (entity:burst: the entity's own).
+    screenSpace: boolean?,
+}
+
+--- Options for Joint.chain. All are optional (except bx/by without a second entity).
+type ChainOptions = {
+    --- Where the chain starts on the first entity (world coordinates). Default: its centre.
+    ax: number?,
+    --- Where the chain starts on the first entity (world coordinates). Default: its centre.
+    ay: number?,
+    --- Where it ends on the second entity, or the fixed point if there is none.
+    bx: number?,
+    --- Where it ends on the second entity, or the fixed point if there is none.
+    by: number?,
+    --- How many links (1 to 200). Default: one per 20 pixels.
+    links: number?,
+    --- Link thickness in pixels. Default 6.
+    thickness: number?,
+    --- Link colour. Default grey.
+    color: (string | Color)?,
+    --- Mass of each link. Default 0.2.
+    mass: number?,
+    --- Links pass through everything (not solid). Default false: the chain drapes over things.
+    ghost: boolean?,
+    --- Can neighbouring links (and the ends) collide with each other? Default false.
+    collide: boolean?,
+}
+
+--- What Joint.chain made.
+type Chain = {
+    --- The link entities, from the first entity to the second (each tagged "chain").
+    links: { Entity },
+    --- The hinges: links + 1 of them, the first joins the first entity to links[1].
+    joints: { Joint },
+}
+
+--- Options for Joint.weld. All are optional.
+type WeldOptions = {
+    --- The weld point in world coordinates. Default: the first entity's centre.
+    x: number?,
+    --- The weld point in world coordinates. Default: the first entity's centre.
+    y: number?,
+    --- Can the two welded entities still collide with each other? Default false.
+    collide: boolean?,
+}
+
+--- Options for Joint.spring. All are optional (except bx/by without a second entity).
+type SpringOptions = {
+    --- Where it attaches to the first entity (world coordinates). Default: its centre.
+    ax: number?,
+    --- Where it attaches to the first entity (world coordinates). Default: its centre.
+    ay: number?,
+    --- Where it attaches to the second entity, or the fixed point if there is none.
+    bx: number?,
+    --- Where it attaches to the second entity, or the fixed point if there is none.
+    by: number?,
+    --- Its relaxed length: it pulls (or pushes) back to it. Default: the distance now.
+    length: number?,
+    --- Oscillations per second: 1 = soft and floaty, 8 = stiff. Default 4.
+    stiffness: number?,
+    --- 0 = keeps bouncing, 1 = no bounce. Default 0.3.
+    damping: number?,
+    --- Can the two connected entities still collide with each other? Default false.
+    collide: boolean?,
+}
+
+--- Options for Joint.hinge. All are optional.
 type HingeOptions = {
     --- The pivot (or weld point) in world coordinates. Default: the first entity's centre.
     x: number?,
@@ -118,7 +294,7 @@ type HingeOptions = {
     collide: boolean?,
 }
 
---- Options for Joint.rope and Joint.spring. All are optional (except bx/by without a second entity).
+--- Options for Joint.rope. All are optional (except bx/by without a second entity).
 type RopeOptions = {
     --- Where it attaches to the first entity (world coordinates). Default: its centre.
     ax: number?,
@@ -224,6 +400,25 @@ declare extern type YAlignment extends Enum with
     Bottom: EnumItem
 end
 
+--- An entity's outline: Box, Circle or Polygon.
+declare extern type ShapeEnum extends Enum with
+    Box: EnumItem
+    Circle: EnumItem
+    Polygon: EnumItem
+end
+
+--- Kinds of widget for window:add.
+declare extern type WidgetEnum extends Enum with
+    Label: EnumItem
+    Button: EnumItem
+    TextBox: EnumItem
+    CheckBox: EnumItem
+    Slider: EnumItem
+    ProgressBar: EnumItem
+    Dropdown: EnumItem
+    List: EnumItem
+end
+
 --- Something in the game world: a coloured box, an image or a label.
 declare extern type Entity with
     --- Name used by world.find.
@@ -292,12 +487,26 @@ declare extern type Entity with
     angularVelocity: number
     --- Physics never rotates it: use it for players and anything that should stay upright. Give players friction = 0 too, so they don't stick to walls.
     lockRotation: boolean
+    --- The outline for drawing and physics: an Enum.Shape item. You can also assign "circle" etc.
+    shape: EnumItem
+    --- Polygon corners as fractions of the box: { {0.5, 0}, {1, 1}, {0, 1} }. 3 to 8 points (convex hull). Assign nil for none.
+    points: { { number } }
+    --- Solid only from above (one-way platform): bodies jump up through it and land on top.
+    oneWay: boolean
+    --- Detects overlaps (onTouch, world.query) but never blocks or pushes anything.
+    sensor: boolean
+    --- The player can drag to select its text, double-click a word, and Ctrl+C to copy.
+    textSelectable: boolean
     --- true while this physics body stands on something solid (read-only).
     onGround: boolean
     --- The entity it belongs to, or nil. Set it to group entities (positions stay in world space). Can't be one of its own descendants.
     parent: Entity?
     --- A folder only holds children: it isn't drawn, has no physics and world.query skips it.
     folder: boolean
+    --- "Entity", "Folder" or "Sensor" (read-only; pick it in world.spawn).
+    className: string
+    --- Its tags, e.g. { "enemy", "flying" }. Assign a new list to replace them all (a copy: changing the table you got back does nothing).
+    tags: { string }
     --- Unique id (read-only).
     id: number
     --- false once the entity has been destroyed (read-only).
@@ -320,6 +529,18 @@ declare extern type Entity with
     function onTouchEnd(self, callback: (other: Entity) -> ()): ()
     --- Calls callback(other, info) when a physics collision hits this entity, with the impact speed and direction. Light touches are skipped (use onTouch for those).
     function onCollide(self, callback: (other: Entity, info: CollisionInfo) -> ()): ()
+    --- Sensors only: calls callback(other) when a body (a solid, physics or anchored entity) starts overlapping it. Box2D reports it, so it's much cheaper than onTouch: use it for pickups, checkpoints and trigger zones.
+    function onSensorEnter(self, callback: (other: Entity) -> ()): ()
+    --- Sensors only: calls callback(other) when a body stops overlapping it (not when it was destroyed).
+    function onSensorExit(self, callback: (other: Entity) -> ()): ()
+    --- Adds a tag (does nothing if it already has it).
+    function addTag(self, tag: string): ()
+    --- Removes a tag (does nothing if it doesn't have it).
+    function removeTag(self, tag: string): ()
+    --- true if it has this tag.
+    function hasTag(self, tag: string): boolean
+    --- Particles from its centre (in window pixels for screenSpace entities). Returns how many were made. See world.burst.
+    function burst(self, options: BurstOptions?): number
     --- Pushes a physics body for this frame: call it every frame for a steady push (wind, thrusters). Force = mass x acceleration (pixels/s^2). Optional point (x, y) in world coordinates, off-centre spins it.
     function applyForce(self, fx: number, fy: number, x: number?, y: number?): ()
     --- An instant kick: velocity changes by impulse / mass, e.g. applyImpulse(0, -400 * e.mass) to launch it up at 400 px/s. Optional point (x, y) spins it.
@@ -328,7 +549,7 @@ declare extern type Entity with
     function applyTorque(self, torque: number): ()
 end
 
---- A connection between two entities made with Joint.hinge / rope / spring / weld.
+--- A connection between two entities made with Joint.hinge / rope / spring / weld (or one link of Joint.chain). The Live Explorer lists them under Joints.
 declare extern type Joint with
     --- "hinge", "rope", "spring" or "weld" (read-only).
     kind: string
@@ -362,6 +583,8 @@ declare extern type Window with
     visible: boolean
     --- Stays above other windows.
     alwaysOnTop: boolean
+    --- game.window only: smooth edges and text (true) or crisp pixels for pixel art (false). Starts as the project setting.
+    antialiasing: boolean
     --- Covers the whole screen.
     fullscreen: boolean
     --- 0.05 (almost invisible) .. 1 (opaque).
@@ -386,6 +609,52 @@ declare extern type Window with
     function onClose(self, callback: () -> ()): ()
     --- Calls callback(width, height) when the window is resized.
     function onResize(self, callback: (width: number, height: number) -> ()): ()
+    --- Adds a Qt widget: window:add(Enum.Widget.Button, { text = "OK", x = 10, y = 10 }) or window:add("Slider", {...}). On game.window it sits on top of the game.
+    function add(self, kind: EnumItem | string, props: WidgetProps?): Widget
+end
+
+--- A button, text box, slider... inside a window (see window:add). Set its properties to change it.
+declare extern type Widget with
+    --- Which kind it is: an Enum.Widget item (read-only).
+    kind: EnumItem
+    --- false once it has been destroyed or its window closed (read-only). Anything else errors then.
+    alive: boolean
+    x: number
+    y: number
+    w: number
+    h: number
+    visible: boolean
+    enabled: boolean
+    --- Label / Button / CheckBox / TextBox text; ProgressBar format.
+    text: string
+    --- TextBox hint shown while empty.
+    placeholder: string
+    --- TextBox: hide what's typed.
+    password: boolean
+    --- CheckBox: ticked.
+    checked: boolean
+    --- Slider / ProgressBar value.
+    value: number
+    min: number
+    max: number
+    --- Dropdown / List choices.
+    items: { string }
+    --- Dropdown / List: chosen item from 1 (0 = none).
+    selected: number
+    --- Dropdown / List: the chosen item's text (read-only).
+    selectedText: string
+    fontSize: number
+    tooltip: string
+    --- Button: calls callback() when clicked.
+    function onClick(self, callback: () -> ()): ()
+    --- Calls callback(value) when the player changes it: TextBox (text), CheckBox (checked), Slider (value), Dropdown / List (index, text). Not called when a script sets it.
+    function onChanged(self, callback: (...any) -> ()): ()
+    --- TextBox: calls callback(text) when Enter is pressed.
+    function onSubmit(self, callback: (text: string) -> ()): ()
+    --- Gives it the keyboard.
+    function focus(self): ()
+    --- Removes it.
+    function destroy(self): ()
 end
 
 --- Entities, camera and background.
@@ -416,6 +685,20 @@ declare world: {
     setGravity: (x: number, y: number) -> (),
     --- The current gravity.
     getGravity: () -> (number, number),
+    --- The first physics body (solid, physics or anchored entity) on the line from (fromX, fromY) to (toX, toY), or nil. Sensors are skipped unless options.sensors; one-way platforms only stop rays from above.
+    raycast: (fromX: number, fromY: number, toX: number, toY: number, options: RaycastOptions?) -> RaycastHit?,
+    --- Every body on the line, nearest first.
+    raycastAll: (fromX: number, fromY: number, toX: number, toY: number, options: RaycastOptions?) -> { RaycastHit },
+    --- Physics and anchored bodies whose top goes below y are destroyed (with their children): clean-up for things that fell out of the level. nil turns it off. Starts at the project's "Destroy fallen entities" setting.
+    setFallenHeight: (y: number?) -> (),
+    --- The current fallen-destroy height, or nil when it's off.
+    getFallenHeight: () -> number?,
+    --- Every entity with this tag, in spawn order.
+    findTagged: (tag: string) -> { Entity },
+    --- The first entity with this tag, or nil.
+    findFirstTagged: (tag: string) -> Entity?,
+    --- A burst of particles at (x, y): coins, hits, sparks, confetti. They aren't entities (no physics, nothing to clean up), so thousands are cheap. Returns how many were made.
+    burst: (options: BurstOptions) -> number,
 }
 
 --- Keyboard and mouse.
@@ -449,9 +732,11 @@ declare Joint: {
     --- Keeps them at most `length` apart, slack when closer: hanging lamps, chains, grappling hooks. Without b, give the fixed point as bx, by.
     rope: (a: Entity, b: Entity?, options: RopeOptions?) -> Joint,
     --- Pulls them back to `length` apart, bouncing: suspension, trampolines, wobbly things. Options: stiffness, damping.
-    spring: (a: Entity, b: Entity?, options: RopeOptions?) -> Joint,
+    spring: (a: Entity, b: Entity?, options: SpringOptions?) -> Joint,
     --- Glues them together as they are now. Without b, fixes it in place.
-    weld: (a: Entity, b: Entity?, options: HingeOptions?) -> Joint,
+    weld: (a: Entity, b: Entity?, options: WeldOptions?) -> Joint,
+    --- A swinging chain of hinged links from a to b (or to the fixed point bx, by): chandeliers, bridges, flails. Destroying links breaks it. Options: links, thickness, color, mass.
+    chain: (a: Entity, b: Entity?, options: ChainOptions?) -> Chain,
 }
 
 --- Extra windows.
@@ -520,6 +805,10 @@ declare Enum: {
     XAlignment: XAlignment,
     --- Top, Center, Bottom.
     YAlignment: YAlignment,
+    --- Box, Circle, Polygon (entity.shape).
+    Shape: ShapeEnum,
+    --- Label, Button, TextBox, CheckBox, Slider, ProgressBar, Dropdown, List (window:add).
+    Widget: WidgetEnum,
     --- Every enum.
     GetEnums: (self: any) -> { Enum },
 }

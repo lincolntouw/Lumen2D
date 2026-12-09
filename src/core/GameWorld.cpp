@@ -101,6 +101,22 @@ void GameWorld::clear()
     zoom = 1.0;
     cameraRig = {};
     gravity = {};
+    particles.clear();
+    fallenHeight.reset();
+}
+
+int GameWorld::destroyFallen()
+{
+    if (!fallenHeight)
+        return 0;
+    std::vector<int> fallen;
+    for (const auto& [id, e] : m_entities)
+        if ((e.physics || e.anchored) && !e.screenSpace && !e.folder && e.y > *fallenHeight)
+            fallen.push_back(id);
+    int n = 0;
+    for (int id : fallen)
+        n += destroy(id) ? 1 : 0;   // false: already gone with its parent
+    return n;
 }
 
 std::vector<const Entity*> GameWorld::drawOrder() const

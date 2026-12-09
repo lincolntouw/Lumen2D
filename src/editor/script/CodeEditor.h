@@ -109,6 +109,9 @@ private:
     // code intelligence
     const ScriptAnalyzer& analyzer();     // cached until the text changes
     void updateCompletions(bool forced);
+    // Settings > "Always list the allowed keys": after { , or Enter inside a
+    // typed table, opens the key list with nothing typed yet.
+    void maybeShowTableKeys();
     void insertCompletion(const QString& completion);
     void showDocFor(const QModelIndex& index);
     void updateCallTip();
@@ -118,6 +121,7 @@ private:
     QWidget* m_lineNumbers;
     QCompleter* m_completer;
     QStandardItemModel* m_completionModel;
+    QString m_completionKey;   // what's in m_completionModel, to skip refilling it
     QLabel* m_docPopup;                   // docs beside the suggestion list
     QLabel* m_callTip;                    // parameters above the cursor
     bool m_completingTableKey = false;    // insert "name = " instead of "name"

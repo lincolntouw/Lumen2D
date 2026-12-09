@@ -22,7 +22,7 @@ namespace lumen {
 
 struct EntityProperty
 {
-    enum Type { Text, Number, Integer, Bool, Color, XAlign, YAlign };
+    enum Type { Text, Number, Integer, Bool, Color, XAlign, YAlign, Shape, Points, Tags };
     enum Limit {
         Any,
         NonNegative,   // 0 or more (scripts and files clamp, editors refuse)
@@ -51,6 +51,9 @@ struct EntityProperty
     QString Entity::*text = nullptr;      // Text
     QColor Entity::*color = nullptr;      // Color
     TextAlign Entity::*align = nullptr;   // XAlign / YAlign
+    EntityShape Entity::*shape = nullptr; // Shape
+    QList<QPointF> Entity::*points = nullptr;   // Points
+    QStringList Entity::*tags = nullptr;        // Tags
 
     bool in(Where w) const { return where & w; }
 
@@ -76,5 +79,18 @@ const EntityProperty* findEntityProperty(const char* key);
 
 QString colorToText(const QColor& c);   // "#rrggbb", or "#aarrggbb" if not opaque
 QString alignChoiceName(TextAlign a, bool horizontal);   // "Left" / "Top" ... (like the script enums)
+QString shapeName(EntityShape s);                          // "Box" / "Circle" / "Polygon"
+bool parseShape(const QString& name, EntityShape* out);    // case-insensitive
+// Polygon points as editor text, "0.5,0  1,1  0,1", and back. parsePoints
+// returns an error message ("" if fine); 3 to 8 points, each 0..1.
+QString pointsToText(const QList<QPointF>& points);
+QString parsePoints(const QString& text, QList<QPointF>* out);
+constexpr int MaxPolygonPoints = 8;   // Box2D's limit
+
+// Tags as editor text, "enemy, flying", and back (trimmed, no repeats).
+// A tag can't be empty or contain a comma. parseTags returns an error or "".
+QString tagsToText(const QStringList& tags);
+QString parseTags(const QString& text, QStringList* out);
+QString checkTag(const QString& tag);   // error, or "" if it's a fine tag
 
 } // namespace lumen

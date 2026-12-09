@@ -1,6 +1,8 @@
 #include "SceneDocument.h"
 
-#include "Icons.h"
+#include "core/Icons.h"
+#include "core/EntityClass.h"
+#include "core/EntityPropertyRows.h"
 #include "SceneView.h"
 
 #include "core/EntityProperties.h"
@@ -62,13 +64,7 @@ protected:
     }
 };
 
-QIcon iconFor(const Entity& e)
-{
-    if (e.folder) return icons::folder();
-    if (!e.image.isEmpty()) return icons::get("image");
-    if (!e.text.isEmpty()) return icons::get("type");
-    return icons::get("square", e.color.alpha() ? e.color : QColor());
-}
+QIcon iconFor(const Entity& e) { return entityIcon(e); }
 
 } // namespace
 
@@ -81,10 +77,8 @@ SceneDocument::SceneDocument(const QString& filePath, const QString& projectRoot
     m_view->setProjectRoot(projectRoot);
     Project project;
     QString ignored;
-    if (Project::loadFromFolder(projectRoot, &project, &ignored)) {
-        m_view->setBackground(project.background);
-        m_view->setGameSize(QSize(project.windowWidth, project.windowHeight));
-    }
+    if (Project::loadFromFolder(projectRoot, &project, &ignored))
+        applyProjectSettings(project);
 
     // ---- toolbar ----
     auto* bar = new QToolBar;
@@ -106,6 +100,7 @@ SceneDocument::SceneDocument(const QString& filePath, const QString& projectRoot
     add("image", "Image", "Add an image from the project (or drop one from the Explorer)",
         [this] { addImage(); });
     add("folder-plus", "Folder", "Add an empty folder (to group entities, see Group)", &SceneDocument::addFolder);
+    add("radio", "Sensor", "Add a sensor: detects what passes through it (onTouch), never blocks", &SceneDocument::addSensor);
     bar->addSeparator();
     m_groupAct = add("group", "Group", "Put the selected entities in a new folder (Ctrl+G)", &SceneDocument::groupSelected);
     shortcut(m_groupAct, "Ctrl+G");   // Go to Line (also Ctrl+G) is off while a scene tab is active
@@ -321,29 +316,6 @@ int SceneDocument::targetParent() const
     return 0;
 }
 
-QStringList SceneDocument::fontChoices() const
-{
-    QStringList files;
-    if (!m_root.isEmpty()) {
-        const QDir root(m_root);
-        QDirIterator it(root.absolutePath(), {"*.ttf", "*.otf", "*.ttc"}, QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            const QString rel = root.relativeFilePath(it.next());
-            if (!rel.startsWith("builds/") && !rel.startsWith('.') && !rel.contains("/."))
-                files << rel;
-        }
-        files.sort(Qt::CaseInsensitive);
-    }
-    static const QStringList installed = [] {
-        QStringList families;
-        for (const QString& f : QFontDatabase::families())
-            if (!QFontDatabase::isPrivateFamily(f) && !f.startsWith('@'))   // '@' = vertical CJK variants
-                families << f;
-        return families;
-    }();
-    return QStringList{"Default"} + files + installed;
-}
-
 void SceneDocument::addEntity(Entity e)
 {
     pushUndo();
@@ -383,11 +355,44 @@ void SceneDocument::addText()
 
 void SceneDocument::addFolder()
 {
-    Entity e;
+    Entity e = makeEntity(EntityClass::Folder);
     e.name = uniqueName("Folder");
-    e.folder = true;
-    e.w = e.h = 0;
     addEntity(e);
+}
+
+void SceneDocument::applyProjectSettings(const Project& project)
+{
+    m_view->setBackground(project.background);
+    m_view->setGameSize(QSize(project.windowWidth, project.windowHeight));
+    m_view->setAntialiasing(project.antialiasing);
+}
+
+void SceneDocument::addSensor()
+{
+    Entity e = makeEntity(EntityClass::Sensor);
+    e.name = uniqueName("Sensor");
+    const QPointF c = m_view->viewCentre();
+    e.x = std::round((c.x() - e.w / 2) / 16) * 16;
+    e.y = std::round((c.y() - e.h / 2) / 16) * 16;
+    addEntity(e);
+}
+
+void SceneDocument::reclassSelected(EntityClass c)
+{
+    const QList<int> sel = m_view->selection();
+    bool changes = false;
+    for (int id : sel)
+        if (const int i = m_scene.indexOf(id); i >= 0 && classOf(m_scene.entities[size_t(i)]) != c)
+            changes = true;
+    if (!changes)
+        return;
+    pushUndo();
+    for (int id : sel)
+        if (const int i = m_scene.indexOf(id); i >= 0)
+            reclass(m_scene.entities[size_t(i)], c);
+    m_view->update();
+    markEdited();
+    emit selectionChanged();   // the Properties panel shows the new class's rows
 }
 
 void SceneDocument::addImage(const QString& relativePath, const QPointF& at)
@@ -731,6 +736,22 @@ void SceneDocument::showContextMenu(const QPoint& globalPos)
     addMenu->addAction(icons::get("type"), "Text", this, &SceneDocument::addText);
     addMenu->addAction(icons::get("image"), "Image...", this, [this] { addImage(); });
     addMenu->addAction(icons::folder(), "Folder", this, &SceneDocument::addFolder);
+    addMenu->addAction(classIcon(EntityClass::Sensor), "Sensor", this, &SceneDocument::addSensor);
+    if (hasSel) {
+        // Like Roblox's "Change class": keeps everything else about it.
+        QMenu* classMenu = menu.addMenu(icons::get("class"), "Change Class");
+        QSet<int> current;
+        for (int id : m_view->selection())
+            if (const int i = m_scene.indexOf(id); i >= 0)
+                current.insert(int(classOf(m_scene.entities[size_t(i)])));
+        for (EntityClass c : {EntityClass::Entity, EntityClass::Folder, EntityClass::Sensor}) {
+            QAction* a = classMenu->addAction(classIcon(c), className(c), this, [this, c] { reclassSelected(c); });
+            a->setToolTip(classDescription(c));
+            a->setCheckable(true);
+            a->setChecked(current.size() == 1 && current.contains(int(c)));
+        }
+        classMenu->setToolTipsVisible(true);
+    }
     menu.addSeparator();
     menu.addAction(icons::get("scissors"), "Cut\tCtrl+X", this, &SceneDocument::cut)->setEnabled(hasSel);
     menu.addAction(icons::get("copy"), "Copy\tCtrl+C", this, &SceneDocument::copy)->setEnabled(hasSel);
@@ -800,14 +821,19 @@ QList<PropertyGroup> SceneDocument::propertyGroups()
         return {g};
     }
 
-    // Every setter edits all of `ids` with one undo step.
-    auto setterFor = [this](QList<int> ids, std::function<bool(Entity&, const QString&, PropertyEditResult&)> apply) {
-        return [this, ids, apply](const QString& value, PropertyEditResult& result) {
+    // Every edit changes all of `ids` with one undo step.
+    auto sourceFor = [this](const QList<int>& ids) {
+        EntityRowsSource src;
+        for (int id : ids)
+            src.entities << &m_scene.entities[size_t(m_scene.indexOf(id))];
+        src.projectRoot = m_root;
+        src.where = EntityProperty::Editor;
+        src.edit = [this, ids](const std::function<bool(Entity&, PropertyEditResult&)>& apply, PropertyEditResult& result) {
             const std::vector<Entity> before = m_scene.entities;
             pushUndo();
             for (int id : ids) {
                 const int i = m_scene.indexOf(id);
-                if (i >= 0 && !apply(m_scene.entities[size_t(i)], value, result)) {
+                if (i >= 0 && !apply(m_scene.entities[size_t(i)], result)) {
                     m_scene.entities = before;
                     m_undo.pop_back();
                     return false;
@@ -817,30 +843,16 @@ QList<PropertyGroup> SceneDocument::propertyGroups()
             markEdited();
             return true;
         };
-    };
-    // The value if all of `ids` agree, else blank.
-    auto common = [this](const QList<int>& ids, std::function<QString(const Entity&)> get) {
-        QString value;
-        bool first = true;
-        for (int id : ids) {
-            const QString v = get(m_scene.entities[size_t(m_scene.indexOf(id))]);
-            if (first) { value = v; first = false; }
-            else if (v != value) return QString();
-        }
-        return value;
-    };
-    auto nameRow = [&](PropertyGroup& g, const QList<int>& ids) {
-        g.addEditable("Name", common(ids, [](const Entity& e) { return e.name; }), PropertyRow::Text,
-                      setterFor(ids, [](Entity& e, const QString& v, PropertyEditResult& r) {
-            if (v.trimmed().isEmpty()) { r.error = "The name can't be empty."; return false; }
-            e.name = v.trimmed();
-            return true;
-        }));
+        src.parentName = [this](const Entity& e) {
+            const int parent = m_scene.indexOf(e.parent);
+            return parent < 0 ? QString("(none)") : m_scene.entities[size_t(parent)].name;
+        };
+        return src;
     };
 
     if (ents.isEmpty()) {   // only folders
-        PropertyGroup g{"Folder", {}};
-        nameRow(g, folders);
+        QList<PropertyGroup> groups = entityPropertyRows(sourceFor(folders));
+        PropertyGroup& g = groups.first();
         int inside = 0;
         for (int id : m_view->selectionWithDescendants())
             inside += !folders.contains(id);
@@ -849,89 +861,10 @@ QList<PropertyGroup> SceneDocument::propertyGroups()
                                 ? QStringLiteral("world.find(\"%1\"):getChildren()").arg(m_scene.entities[size_t(m_scene.indexOf(folders.first()))].name)
                                 : QString("entity:getChildren()"));
         g.add("Tip", "Drag entities onto it in the tree, or select some and press Ctrl+G");
-        return {g};
+        return groups;
     }
-
-    const QList<int> ids = ents;   // properties below apply to these (not to selected folders)
-    auto setter = [&](std::function<bool(Entity&, const QString&, PropertyEditResult&)> apply) { return setterFor(ids, apply); };
-    auto value = [&](std::function<QString(const Entity&)> get) { return common(ids, get); };
-
-    // Rows come from the shared property table (core/EntityProperties.cpp), in
-    // its order and groups. A few get a richer editor than plain text.
-    QList<PropertyGroup> groups;
-    auto groupFor = [&](const QString& title) -> PropertyGroup& {
-        for (PropertyGroup& g : groups)
-            if (g.title == title)
-                return g;
-        groups.append({title, {}});
-        return groups.last();
-    };
-    PropertyGroup& ident = groupFor("Entity");
-    if (ids.size() > 1)
-        ident.add("Editing", QStringLiteral("%1 entities (blank = they differ)").arg(ids.size()));
-
-    for (const EntityProperty& prop : entityProperties()) {
-        if (!prop.in(EntityProperty::Editor))
-            continue;
-        const EntityProperty* p = &prop;
-        const QString key = p->key;
-        PropertyGroup& g = groupFor(p->group);
-        const QString current = value([p](const Entity& e) { return p->toText(e); });
-        auto plainSetter = setter([p](Entity& e, const QString& v, PropertyEditResult& r) {
-            r.error = p->fromText(e, v);
-            return r.error.isEmpty();
-        });
-
-        if (key == "name") {
-            nameRow(g, ids);
-        } else if (key == "image") {
-            g.addPath(p->label, current, {"png", "jpg", "jpeg", "bmp", "gif", "svg"},
-                      setter([this](Entity& e, const QString& v, PropertyEditResult& r) {
-                if (!v.isEmpty() && !QFileInfo::exists(QDir(m_root).filePath(v))) {
-                    r.error = "No such file in the project: " + v;
-                    return false;
-                }
-                e.image = v;
-                return true;
-            }));
-        } else if (key == "font") {
-            g.addChoice(p->label, value([](const Entity& e) { return e.font.isEmpty() ? QString("Default") : e.font; }),
-                        fontChoices(), setter([this](Entity& e, const QString& v, PropertyEditResult& r) {
-                const QString f = v.trimmed();
-                if (f.isEmpty() || f.compare("Default", Qt::CaseInsensitive) == 0) { e.font.clear(); return true; }
-                const QString lower = f.toLower();
-                if ((lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc"))
-                    && !QFileInfo::exists(QDir(m_root).filePath(f))) {
-                    r.error = "No such font file in the project: " + f;
-                    return false;
-                }
-                e.font = f;
-                return true;
-            }), true);
-        } else if (p->type == EntityProperty::XAlign || p->type == EntityProperty::YAlign) {
-            // Named like the script enums (Enum.XAlignment.Left); the file stores "left".
-            const bool horizontal = p->type == EntityProperty::XAlign;
-            QStringList names;
-            for (int i = 0; i < 3; ++i)
-                names << alignChoiceName(TextAlign(i), horizontal);
-            g.addChoice(p->label, current, names, plainSetter);
-        } else {
-            static const QHash<int, PropertyRow::Kind> kinds{
-                {EntityProperty::Text, PropertyRow::Text}, {EntityProperty::Number, PropertyRow::Number},
-                {EntityProperty::Integer, PropertyRow::Integer}, {EntityProperty::Bool, PropertyRow::Bool},
-                {EntityProperty::Color, PropertyRow::Color}};
-            PropertyRow& row = g.addEditable(p->label, current, kinds.value(p->type, PropertyRow::Text), plainSetter);
-            if (p->type == EntityProperty::Integer)
-                row.min = -100000;
-        }
-
-        if (key == "z" && ids.size() == 1) {
-            const Entity& e = m_scene.entities[size_t(m_scene.indexOf(ids.first()))];
-            const int parent = m_scene.indexOf(e.parent);
-            g.add("Parent", parent < 0 ? QString("(none)") : m_scene.entities[size_t(parent)].name);
-        }
-    }
-    return groups;
+    // Rows come from the shared property table, like the Live Explorer's.
+    return entityPropertyRows(sourceFor(ents));
 }
 
 } // namespace lumen

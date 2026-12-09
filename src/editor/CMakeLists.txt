@@ -3,14 +3,12 @@
 
 add_library(lumen_editor STATIC
     MainWindow.h            MainWindow.cpp
-    Icons.h                 Icons.cpp
     EditorSettings.h        EditorSettings.cpp
     SettingsDialog.h        SettingsDialog.cpp
     RecentProjects.h        RecentProjects.cpp
     LandingPage.h           LandingPage.cpp
     NewProjectDialog.h      NewProjectDialog.cpp
     ExplorerPanel.h         ExplorerPanel.cpp
-    PropertiesPanel.h       PropertiesPanel.cpp
     PropertyProviders.h     PropertyProviders.cpp
     EditorDocument.h
     ImageDocument.h         ImageDocument.cpp

@@ -34,6 +34,9 @@ const std::vector<EnumDef>& enumDefs()
     static const std::vector<EnumDef> defs = {
         {"XAlignment", {"Left", "Center", "Right"}},
         {"YAlignment", {"Top", "Center", "Bottom"}},
+        {"Shape", {"Box", "Circle", "Polygon"}},
+        // Same order as WidgetKind in api/Widget.cpp.
+        {"Widget", {"Label", "Button", "TextBox", "CheckBox", "Slider", "ProgressBar", "Dropdown", "List"}},
     };
     return defs;
 }

@@ -19,6 +19,7 @@ void EditorSettings::load()
     useTabs = q.value("useTabs", useTabs).toBool();
     indentWidth = qBound(1, q.value("indentWidth", indentWidth).toInt(), 16);
     autocomplete = q.value("autocomplete", autocomplete).toBool();
+    tableKeySuggestions = q.value("tableKeySuggestions", tableKeySuggestions).toBool();
     wordWrap = q.value("wordWrap", wordWrap).toBool();
     autoClose = q.value("autoClose", autoClose).toBool();
     typeCheckMode = qBound(0, q.value("typeCheckMode", typeCheckMode).toInt(), 2);
@@ -37,6 +38,7 @@ void EditorSettings::save()
     q.setValue("useTabs", useTabs);
     q.setValue("indentWidth", indentWidth);
     q.setValue("autocomplete", autocomplete);
+    q.setValue("tableKeySuggestions", tableKeySuggestions);
     q.setValue("wordWrap", wordWrap);
     q.setValue("autoClose", autoClose);
     q.setValue("typeCheckMode", typeCheckMode);
@@ -54,6 +56,7 @@ void EditorSettings::restoreDefaults()
     useTabs = false;
     indentWidth = 4;
     autocomplete = true;
+    tableKeySuggestions = true;
     wordWrap = false;
     autoClose = true;
     typeCheckMode = 1;

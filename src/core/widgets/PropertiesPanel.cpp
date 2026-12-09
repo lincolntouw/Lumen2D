@@ -1,6 +1,6 @@
-#include "PropertiesPanel.h"
+#include "core/widgets/PropertiesPanel.h"
 
-#include "Icons.h"
+#include "core/Icons.h"
 
 #include "core/Project.h"
 #include "core/Theme.h"
@@ -24,6 +24,8 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPainter>
+#include <QScrollBar>
+#include <QSet>
 #include <QSpinBox>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -70,7 +72,7 @@ public:
     void paint(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& idx) const override
     {
         const PropertyRow* row = rowAt(idx);
-        if (idx.column() != 1 || !row || row->kind != PropertyRow::Path) {
+        if (idx.column() != 1 || !row || row->kind != PropertyRow::Path || !m_panel->pickingEnabled()) {
             QStyledItemDelegate::paint(p, option, idx);
             return;
         }
@@ -101,7 +103,7 @@ public:
                      const QModelIndex& idx) override
     {
         const PropertyRow* row = rowAt(idx);
-        if (idx.column() == 1 && row && row->kind == PropertyRow::Path) {
+        if (idx.column() == 1 && row && row->kind == PropertyRow::Path && m_panel->pickingEnabled()) {
             const QEvent::Type t = event->type();
             if (t == QEvent::MouseButtonPress || t == QEvent::MouseButtonRelease || t == QEvent::MouseButtonDblClick) {
                 auto* me = static_cast<QMouseEvent*>(event);
@@ -130,7 +132,8 @@ public:
             completer->setFilterMode(Qt::MatchContains);
             completer->popup()->setObjectName("CompleterPopup");
             edit->setCompleter(completer);
-            edit->setPlaceholderText("Type a path, or pick a file in the Explorer");
+            edit->setPlaceholderText(m_panel->pickingEnabled() ? "Type a path, or pick a file in the Explorer"
+                                                               : "A file in the project");
             return edit;
         }
         case PropertyRow::Integer: {
@@ -281,7 +284,7 @@ void PropertiesPanel::showPath(const QString& path)
         return;
     }
     m_header->setText(QStringLiteral("<b>%1</b>").arg(QFileInfo(path).fileName().toHtmlEscaped()));
-    populate(propertiesFor(path, m_project));
+    populate(m_pathProvider ? m_pathProvider(path, m_project) : QList<PropertyGroup>{});
 }
 
 void PropertiesPanel::showCustom(const QString& title, GroupProvider provider)
@@ -300,8 +303,66 @@ void PropertiesPanel::refresh()
         showPath(m_path);
 }
 
+void PropertiesPanel::updateValues()
+{
+    if (!m_custom || m_pickIndex >= 0)
+        return;
+    const QList<PropertyGroup> groups = m_custom();
+
+    // Same rows (names and kinds) in the same groups? Otherwise rebuild.
+    QList<QTreeWidgetItem*> items;
+    QList<const PropertyRow*> fresh;
+    bool same = m_tree->topLevelItemCount() == groups.size();
+    for (int g = 0; same && g < groups.size(); ++g) {
+        QTreeWidgetItem* groupItem = m_tree->topLevelItem(g);
+        same = groupItem->text(0) == groups[g].title && groupItem->childCount() == groups[g].rows.size();
+        for (int r = 0; same && r < groups[g].rows.size(); ++r) {
+            QTreeWidgetItem* item = groupItem->child(r);
+            const PropertyRow& row = groups[g].rows[r];
+            const int index = item->data(1, RowRole).toInt();
+            same = item->text(0) == row.name && index >= 0 && index < m_rows.size() && m_rows[index].kind == row.kind;
+            items << item;
+            fresh << &row;
+        }
+    }
+    if (!same) {
+        populate(groups);
+        return;
+    }
+
+    // A value being typed in: its editor has the focus, inside the tree.
+    const QWidget* focus = QApplication::focusWidget();
+    const QTreeWidgetItem* editing = focus && m_tree->viewport()->isAncestorOf(focus) ? m_tree->currentItem() : nullptr;
+    m_populating = true;
+    for (int i = 0; i < items.size(); ++i) {
+        QTreeWidgetItem* item = items[i];
+        const PropertyRow& row = *fresh[i];
+        PropertyRow& kept = m_rows[item->data(1, RowRole).toInt()];
+        kept.set = row.set;   // setters may capture fresh state
+        kept.choices = row.choices;
+        if (item == editing || kept.value == row.value)
+            continue;
+        kept.value = row.value;
+        if (row.kind == PropertyRow::Bool) {
+            item->setCheckState(1, row.value == "true" ? Qt::Checked : Qt::Unchecked);
+        } else {
+            item->setText(1, row.value);
+            if (row.kind == PropertyRow::Color)
+                item->setIcon(1, colorSwatch(QColor(row.value)));
+        }
+    }
+    m_populating = false;
+}
+
 void PropertiesPanel::populate(const QList<PropertyGroup>& groups)
 {
+    // Keep collapsed groups collapsed (and the scroll position) across rebuilds.
+    QSet<QString> collapsed;
+    for (int g = 0; g < m_tree->topLevelItemCount(); ++g)
+        if (!m_tree->topLevelItem(g)->isExpanded())
+            collapsed.insert(m_tree->topLevelItem(g)->text(0));
+    const int scroll = m_tree->verticalScrollBar()->value();
+
     if (m_pickIndex >= 0)
         endPick(false);   // the rows are being replaced
     m_populating = true;
@@ -358,8 +419,9 @@ void PropertiesPanel::populate(const QList<PropertyGroup>& groups)
             }
             item->setFlags(flags);
         }
-        groupItem->setExpanded(true);
+        groupItem->setExpanded(!collapsed.contains(group.title));
     }
+    m_tree->verticalScrollBar()->setValue(scroll);
     m_populating = false;
 }
 

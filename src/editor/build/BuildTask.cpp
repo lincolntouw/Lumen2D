@@ -1,6 +1,6 @@
 #include "build/BuildTask.h"
 
-#include "Icons.h"
+#include "core/Icons.h"
 #include "core/Theme.h"
 
 #include <QHBoxLayout>

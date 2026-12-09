@@ -44,6 +44,9 @@ bool Project::loadFromFolder(const QString& dir, Project* out, QString* error)
     const QColor bg(o.value("background").toString());
     if (bg.isValid())
         p.background = bg;
+    p.antialiasing = o.value("antialiasing").toBool(true);
+    p.destroyFallen = o.value("destroyFallen").toBool(false);
+    p.fallenHeight = o.value("fallenHeight").toDouble(p.fallenHeight);
 
     *out = p;
     return true;
@@ -65,6 +68,12 @@ bool Project::save(QString* error) const
         o["icon"] = icon;
     o["window"] = window;
     o["background"] = background.name();
+    if (!antialiasing)
+        o["antialiasing"] = false;
+    if (destroyFallen)
+        o["destroyFallen"] = true;
+    if (destroyFallen || fallenHeight != Project().fallenHeight)
+        o["fallenHeight"] = fallenHeight;
 
     QSaveFile file(projectFilePath());
     if (!file.open(QIODevice::WriteOnly)) {

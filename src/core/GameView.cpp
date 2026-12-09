@@ -2,8 +2,11 @@
 
 #include "core/EntityPainter.h"
 #include "core/GameSession.h"
+#include "core/Physics.h"
 #include "core/PhysicsWorld.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QDir>
 #include <QKeyEvent>
 #include <QPainter>
@@ -22,8 +25,9 @@ GameView::GameView(GameSession* session, QWidget* parent)
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMinimumSize(160, 120);
 
+    session->setView(this);   // game.window's widgets (window:add) go on top of the view
     connect(session, &GameSession::ticked, this, qOverload<>(&QWidget::update));
-    connect(session, &GameSession::started, this, [this] { m_pixmaps.clear(); setFocus(); update(); });
+    connect(session, &GameSession::started, this, [this] { m_pixmaps.clear(); m_selEntity = 0; setFocus(); update(); });
     connect(session, &GameSession::stopped, this, qOverload<>(&QWidget::update));
 }
 
@@ -54,25 +58,31 @@ void GameView::paintEvent(QPaintEvent*)
 
     // World space: camera at top-left, scaled by zoom.
     p.save();
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setRenderHint(QPainter::SmoothPixmapTransform, world.zoom < 1.0);
+    setEntityRenderHints(p, world.antialiasing, world.zoom);
     p.scale(world.zoom, world.zoom);
     p.translate(-(world.camera + world.cameraRig.shakeOffset));
 
     const std::vector<const Entity*> order = world.drawOrder();
+    const TextSelection selection{std::min(m_selAnchor, m_selCursor), std::max(m_selAnchor, m_selCursor)};
+    auto paint = [&](const Entity* e) {
+        paintEntity(p, *e, e->image.isEmpty() ? nullptr : &pixmap(e->image), m_session->project().rootDir,
+                    e->id == m_selEntity ? &selection : nullptr);
+    };
     for (const Entity* e : order) {
         if (e->visible && !e->screenSpace)
-            paintEntity(p, *e, e->image.isEmpty() ? nullptr : &pixmap(e->image), m_session->project().rootDir);
+            paint(e);
     }
+    world.particles.paint(p, false);
     p.restore();
 
     // Screen space (HUD): window pixels, no camera, zoom or shake; always on top.
     p.save();
-    p.setRenderHint(QPainter::Antialiasing);
+    setEntityRenderHints(p, world.antialiasing, 1.0);
     for (const Entity* e : order) {
         if (e->visible && e->screenSpace)
-            paintEntity(p, *e, e->image.isEmpty() ? nullptr : &pixmap(e->image), m_session->project().rootDir);
+            paint(e);
     }
+    world.particles.paint(p, true);
     p.restore();
 
     // The Live Explorer's selection (a folder: everything in it).
@@ -155,6 +165,7 @@ void GameView::drawPhysics(QPainter& p)
     auto toScreen = [&](QPointF w) { return (w - origin) * zoom; };
 
     const QColor staticColor("#66bb6a"), anchoredColor("#ba68c8"), movingColor("#ffa726"), sleepingColor("#9e9e9e");
+    const QColor sensorColor("#4dd0e1"), oneWayColor("#aed581");
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
     p.setBrush(Qt::NoBrush);
@@ -165,8 +176,10 @@ void GameView::drawPhysics(QPainter& p)
         const QColor color = e.anchored ? anchoredColor
                            : !e.physics ? staticColor
                            : state == 1 ? movingColor : sleepingColor;
-        QPen pen(color, 1.5);
-        if (!e.solid)
+        QPen pen(e.sensor ? sensorColor : color, 1.5);
+        if (e.sensor)
+            pen.setStyle(Qt::DotLine);    // detects, never blocks
+        else if (!e.solid)
             pen.setStyle(Qt::DashLine);   // passes through other non-solid bodies
         p.setPen(pen);
 
@@ -175,7 +188,23 @@ void GameView::drawPhysics(QPainter& p)
         t.translate(-origin.x(), -origin.y());
         t.translate(e.x + e.w / 2, e.y + e.h / 2);
         t.rotate(e.rotation);
-        p.drawPolygon(t.map(QPolygonF(QRectF(-e.w / 2, -e.h / 2, e.w, e.h))));
+        const QPolygonF outline = physics::localOutline(e);
+        p.drawPolygon(t.map(outline));
+        if (e.shape == EntityShape::Circle) {   // a spoke, so you can see it roll
+            const double r = physics::circleRadius(e);
+            p.drawLine(t.map(QPointF(0, 0)), t.map(QPointF(r, 0)));
+        }
+        if (e.oneWay) {
+            // One-way: the solid top edge, thick, with little "up" ticks.
+            double top = 0;
+            for (const QPointF& pt : outline) top = std::min(top, pt.y());
+            p.setPen(QPen(oneWayColor, 3, Qt::SolidLine, Qt::RoundCap));
+            const double half = e.shape == EntityShape::Circle ? physics::circleRadius(e) * 0.5 : e.w / 2;
+            p.drawLine(t.map(QPointF(-half, top)), t.map(QPointF(half, top)));
+            p.setPen(QPen(oneWayColor, 1.5));
+            for (double x = -half + 8; x < half; x += 16)
+                p.drawLine(t.map(QPointF(x, top)), t.map(QPointF(x, top - 5)));
+        }
 
         const QPointF centre = toScreen(QPointF(e.x + e.w / 2, e.y + e.h / 2));
         if (e.physics || e.anchored) {
@@ -228,10 +257,46 @@ void GameView::drawPhysics(QPainter& p)
         }
     }
 
+    // Contacts: a dot where bodies touch, and the push direction.
+    const QColor contactColor("#ff5252"), rayColor("#f48fb1");
+    p.setPen(Qt::NoPen);
+    for (const PhysicsWorld::DebugContact& c : physics.debugContacts()) {
+        const QPointF at = toScreen(c.point);
+        p.setPen(QPen(contactColor, 1.5));
+        p.drawLine(at, at + c.normal * 12);
+        p.setPen(Qt::NoPen);
+        p.setBrush(contactColor);
+        p.drawEllipse(at, 2.5, 2.5);
+        p.setBrush(Qt::NoBrush);
+    }
+
+    // Raycasts from scripts last frame: solid up to the hit, faint after it.
+    for (const PhysicsWorld::DebugRay& r : physics.debugRays()) {
+        const QPointF from = toScreen(r.from), to = toScreen(r.to);
+        if (!r.hit) {
+            p.setPen(QPen(rayColor, 1, Qt::DashLine));
+            p.drawLine(from, to);
+            continue;
+        }
+        const QPointF at = toScreen(r.point);
+        p.setPen(QPen(rayColor, 1.5));
+        p.drawLine(from, at);
+        QColor faint = rayColor;
+        faint.setAlpha(70);
+        p.setPen(QPen(faint, 1, Qt::DashLine));
+        p.drawLine(at, to);
+        p.setPen(QPen(rayColor, 1.5));
+        p.drawLine(at, at + r.normal * 10);
+        p.drawLine(at + QPointF(-3, -3), at + QPointF(3, 3));
+        p.drawLine(at + QPointF(-3, 3), at + QPointF(3, -3));
+    }
+
     // Legend, bottom-left.
     struct Item { QColor color; const char* text; };
     const Item items[] = {{staticColor, "solid"}, {anchoredColor, "anchored"}, {movingColor, "moving"},
-                          {sleepingColor, "asleep"}, {QColor("#4fc3f7"), "velocity"}, {QColor("#fff176"), "on ground"}};
+                          {sleepingColor, "asleep"}, {sensorColor, "sensor"}, {oneWayColor, "one-way"},
+                          {QColor("#4fc3f7"), "velocity"}, {QColor("#fff176"), "on ground"},
+                          {contactColor, "contact"}, {rayColor, "raycast"}};
     const QFontMetrics fm = p.fontMetrics();
     int x = 8;
     const int y = height() - fm.height() - 10;
@@ -254,8 +319,93 @@ void GameView::resizeEvent(QResizeEvent*)
     m_session->setViewportSize(size());
 }
 
+// ------------------------------------------------------- text selection
+
+QPointF GameView::toLocal(const Entity& e, QPointF screen) const
+{
+    const GameWorld& w = m_session->world();
+    const QPointF world = e.screenSpace ? screen : screen / w.zoom + w.camera + w.cameraRig.shakeOffset;
+    QTransform t;
+    t.translate(e.x + e.w / 2, e.y + e.h / 2);
+    t.rotate(e.rotation);
+    return t.inverted().map(world);
+}
+
+int GameView::selectableAt(QPointF screen, QPointF* local) const
+{
+    if (!m_session->isRunning())
+        return 0;
+    const std::vector<const Entity*> order = m_session->world().drawOrder();
+    // Screen-space entities are drawn on top, so they're hit first.
+    for (bool screenSpace : {true, false})
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            const Entity* e = *it;
+            if (e->screenSpace != screenSpace || !e->visible || !e->textSelectable || e->text.isEmpty())
+                continue;
+            const QPointF l = toLocal(*e, screen);
+            if (std::abs(l.x()) <= e->w / 2 && std::abs(l.y()) <= e->h / 2) {
+                if (local) *local = l;
+                return e->id;
+            }
+        }
+    return 0;
+}
+
+QString GameView::selectedText() const
+{
+    const Entity* e = m_selEntity ? const_cast<GameSession*>(m_session)->world().find(m_selEntity) : nullptr;
+    if (!e || m_selAnchor == m_selCursor)
+        return {};
+    const int from = std::clamp(std::min(m_selAnchor, m_selCursor), 0, int(e->text.size()));
+    const int to = std::clamp(std::max(m_selAnchor, m_selCursor), 0, int(e->text.size()));
+    return e->text.mid(from, to - from);
+}
+
+void GameView::mouseDoubleClickEvent(QMouseEvent* e)
+{
+    QPointF local;
+    const int id = e->button() == Qt::LeftButton ? selectableAt(e->position(), &local) : 0;
+    const Entity* ent = id ? m_session->world().find(id) : nullptr;
+    if (!ent) {
+        mousePressEvent(e);
+        return;
+    }
+    // Select the word under the cursor.
+    const int pos = entityTextCursorAt(*ent, m_session->project().rootDir, local);
+    const QString& t = ent->text;
+    auto wordChar = [&](int i) { return i >= 0 && i < t.size() && (t[i].isLetterOrNumber() || t[i] == '_' || t[i] == '\''); };
+    int start = std::clamp(pos, 0, int(t.size())), end = start;
+    if (!wordChar(start) && wordChar(start - 1))
+        --start, --end;   // just after a word: that word
+    if (wordChar(start)) {
+        while (wordChar(start - 1)) --start;
+        while (wordChar(end)) ++end;
+    } else if (end < t.size()) {
+        ++end;   // a space or symbol: just it
+    }
+    m_selEntity = id;
+    m_selAnchor = start;
+    m_selCursor = end;
+    m_selecting = false;
+    m_session->input().mouseDown = true;
+    update();
+}
+
 void GameView::keyPressEvent(QKeyEvent* e)
 {
+    if (m_selEntity && e->matches(QKeySequence::Copy)) {
+        if (const QString text = selectedText(); !text.isEmpty())
+            QApplication::clipboard()->setText(text);
+    } else if (m_selEntity && e->matches(QKeySequence::SelectAll)) {
+        if (const Entity* ent = m_session->world().find(m_selEntity)) {
+            m_selAnchor = 0;
+            m_selCursor = int(ent->text.size());
+            update();
+        }
+    } else if (m_selEntity && e->key() == Qt::Key_Escape) {
+        m_selEntity = 0;
+        update();
+    }
     if (!e->isAutoRepeat())
         m_session->input().keysDown.insert(e->key());
     QWidget::keyPressEvent(e);
@@ -271,8 +421,24 @@ void GameView::keyReleaseEvent(QKeyEvent* e)
 void GameView::mousePressEvent(QMouseEvent* e)
 {
     setFocus();
-    if (e->button() == Qt::LeftButton)
+    if (e->button() == Qt::LeftButton) {
         m_session->input().mouseDown = true;
+        // Start (or clear) a text selection. The game still sees the click.
+        QPointF local;
+        const int id = selectableAt(e->position(), &local);
+        const Entity* ent = id ? m_session->world().find(id) : nullptr;
+        if (ent) {
+            const int pos = entityTextCursorAt(*ent, m_session->project().rootDir, local);
+            if (!(e->modifiers() & Qt::ShiftModifier) || id != m_selEntity)
+                m_selAnchor = pos;
+            m_selCursor = pos;
+            m_selEntity = id;
+            m_selecting = true;
+        } else if (m_selEntity) {
+            m_selEntity = 0;
+        }
+        update();
+    }
     if (m_editorMode && !m_session->isRunning()
         && (e->button() == Qt::MiddleButton || e->button() == Qt::RightButton)) {
         m_panning = true;
@@ -283,8 +449,10 @@ void GameView::mousePressEvent(QMouseEvent* e)
 
 void GameView::mouseReleaseEvent(QMouseEvent* e)
 {
-    if (e->button() == Qt::LeftButton)
+    if (e->button() == Qt::LeftButton) {
         m_session->input().mouseDown = false;
+        m_selecting = false;
+    }
     if (m_panning) {
         m_panning = false;
         unsetCursor();
@@ -297,6 +465,23 @@ void GameView::mouseMoveEvent(QMouseEvent* e)
         GameWorld& w = m_session->world();
         w.camera -= (e->position() - m_lastMouse) / w.zoom;
         update();
+    }
+    if (m_selecting) {
+        const Entity* ent = m_session->world().find(m_selEntity);
+        if (ent) {
+            const int pos = entityTextCursorAt(*ent, m_session->project().rootDir, toLocal(*ent, e->position()));
+            if (pos != m_selCursor) {
+                m_selCursor = pos;
+                update();
+            }
+        } else {
+            m_selecting = false;
+        }
+    } else if (!m_panning) {
+        // An I-beam over text that can be selected.
+        const bool overText = selectableAt(e->position(), nullptr) != 0;
+        if (overText != (cursor().shape() == Qt::IBeamCursor))
+            overText ? setCursor(Qt::IBeamCursor) : unsetCursor();
     }
     m_lastMouse = e->position();
     m_session->input().mouseWorld = toWorld(e->position());

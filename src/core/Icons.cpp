@@ -1,4 +1,4 @@
-#include "Icons.h"
+#include "core/Icons.h"
 
 #include "core/Theme.h"
 
@@ -20,6 +20,19 @@ namespace {
 const QHash<QString, const char*>& table()
 {
     static const QHash<QString, const char*> t = {
+        // entities
+        {"circle", R"(<circle cx="12" cy="12" r="9"/>)"},
+        {"triangle", R"(<path d="M12 3.5 21 20H3z"/>)"},
+        {"link", R"(<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>)"},
+        {"radio", R"(<circle cx="12" cy="12" r="2"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/>)"},
+        // code completion kinds
+        {"function", R"(<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 17c2 0 2.8-1 2.8-2.8V10c0-2 1-3.3 3.2-3M9 11.2h5.7"/>)"},
+        {"method", R"(<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>)"},
+        {"property", R"(<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>)"},
+        {"library", R"(<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>)"},
+        {"class", R"(<path d="M5.5 8.5 9 12l-3.5 3.5L2 12zM12 2l3.5 3.5L12 9 8.5 5.5zM18.5 8.5 22 12l-3.5 3.5L15 12zM12 15l3.5 3.5L12 22l-3.5-3.5z"/>)"},
+        {"variable", R"(<path d="M8 21s-4-3-4-9 4-9 4-9M16 3s4 3 4 9-4 9-4 9M15 9l-6 6M9 9l6 6"/>)"},
+        {"keyword", R"(<path d="M4 7V5h16v2M12 5v14M9 19h6"/>)"},
         // files & folders
         {"folder", R"(<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>)"},
         {"folder-open", R"(<path d="M3 18V6a2 2 0 0 1 2-2h4l2 3h7a2 2 0 0 1 2 2v1"/><path d="M3 18l2.6-7a2 2 0 0 1 1.9-1.3H21l-3 8.7a2 2 0 0 1-1.9 1.6H5a2 2 0 0 1-2-2z"/>)"},
