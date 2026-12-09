@@ -1,10 +1,12 @@
 #pragma once
-// NewProjectDialog: asks for a name + location, then creates the project
-// from the template in resources/templates/default/.
+// NewProjectDialog: asks for a starter template, a name and a location, then
+// creates the project from resources/templates/<id>/ (compiled into the exe;
+// the list is templates() in NewProjectDialog.cpp, the files are in editor.qrc).
 
 #include <QDialog>
 
 class QLineEdit;
+class QListWidget;
 class QLabel;
 
 namespace lumen {
@@ -17,8 +19,9 @@ public:
 
     QString createdProjectDir() const { return m_createdDir; }
 
-    // Copies the built-in template into `dir` and writes project.lumen.
-    static bool createProject(const QString& dir, const QString& name, QString* error);
+    // Copies a built-in template into `dir` and writes project.lumen (keeping
+    // the template's own settings, like its start scene, if it has one).
+    static bool createProject(const QString& dir, const QString& name, const QString& templateId, QString* error);
 
 protected:
     void accept() override;
@@ -27,6 +30,7 @@ private:
     void updatePreview();
     QString targetDir() const;
 
+    QListWidget* m_templates;
     QLineEdit* m_name;
     QLineEdit* m_location;
     QLabel* m_preview;

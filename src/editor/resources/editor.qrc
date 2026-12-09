@@ -1,4 +1,4 @@
-﻿<!-- Files compiled into the editor exe. Add new template files here too. -->
+<!-- Files compiled into the editor exe. Add new template files here too. -->
 <RCC>
     <qresource prefix="/">
         <file>templates/default/scripts/main.luau</file>
@@ -9,5 +9,28 @@
         <file>api/lumen.d.luau</file>
         <file>api/stdlib.d.luau</file>
         <file alias="templates/default/types/lumen.d.luau">api/lumen.d.luau</file>
+        <!-- More starter templates (NewProjectDialog lists them). Feature Demo comes from examples/. -->
+        <file>templates/empty/assets/README.txt</file>
+        <file>templates/empty/scripts/main.luau</file>
+        <file alias="templates/empty/.vscode/settings.json">templates/default/.vscode/settings.json</file>
+        <file alias="templates/empty/types/lumen.d.luau">api/lumen.d.luau</file>
+        <file>templates/platformer/assets/README.txt</file>
+        <file>templates/platformer/scripts/level.luau</file>
+        <file>templates/platformer/scripts/main.luau</file>
+        <file alias="templates/platformer/.vscode/settings.json">templates/default/.vscode/settings.json</file>
+        <file alias="templates/platformer/types/lumen.d.luau">api/lumen.d.luau</file>
+        <file alias="templates/featuredemo/project.lumen">../../../examples/FeatureDemo/project.lumen</file>
+        <file alias="templates/featuredemo/README.md">../../../examples/FeatureDemo/README.md</file>
+        <file alias="templates/featuredemo/.vscode/settings.json">../../../examples/FeatureDemo/.vscode/settings.json</file>
+        <file alias="templates/featuredemo/assets/coin.png">../../../examples/FeatureDemo/assets/coin.png</file>
+        <file alias="templates/featuredemo/assets/crate.png">../../../examples/FeatureDemo/assets/crate.png</file>
+        <file alias="templates/featuredemo/assets/player.png">../../../examples/FeatureDemo/assets/player.png</file>
+        <file alias="templates/featuredemo/scenes/level.scene">../../../examples/FeatureDemo/scenes/level.scene</file>
+        <file alias="templates/featuredemo/scripts/coins.luau">../../../examples/FeatureDemo/scripts/coins.luau</file>
+        <file alias="templates/featuredemo/scripts/main.luau">../../../examples/FeatureDemo/scripts/main.luau</file>
+        <file alias="templates/featuredemo/scripts/player.luau">../../../examples/FeatureDemo/scripts/player.luau</file>
+        <file alias="templates/featuredemo/scripts/util.luau">../../../examples/FeatureDemo/scripts/util.luau</file>
+        <file alias="templates/featuredemo/scripts/windows.luau">../../../examples/FeatureDemo/scripts/windows.luau</file>
+        <file alias="templates/featuredemo/types/lumen.d.luau">api/lumen.d.luau</file>
     </qresource>
 </RCC>

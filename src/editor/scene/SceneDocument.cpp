@@ -3,6 +3,7 @@
 #include "Icons.h"
 #include "SceneView.h"
 
+#include "core/EntityProperties.h"
 #include "core/Project.h"
 
 #include <QAction>
@@ -40,7 +41,6 @@ constexpr size_t MaxUndo = 200;
 constexpr int IdRole = Qt::UserRole + 1;
 constexpr const char* ClipboardMime = "application/x-lumen2d-entities";
 
-QString num(double v) { return QString::number(v, 'g', 10); }
 
 // The scene tree: dragging items re-parents / re-orders them. The document
 // reads the new structure back after each drop.
@@ -132,7 +132,7 @@ SceneDocument::SceneDocument(const QString& filePath, const QString& projectRoot
     QAction* gridAct = add("grid", "Grid", "Show the grid", [this](bool on) { m_view->showGrid = on; m_view->update(); });
     gridAct->setCheckable(true);
     gridAct->setChecked(true);
-    add("scan", "Frame All", "Show every entity (F)", [this] { m_view->frameAll(); });
+    add("scan", "Frame", "Zoom to the selection (F), or everything if nothing is selected. Shift+F: everything", [this] { m_view->frameSelection(); });
     auto* hint = new QLabel("  Ctrl/Shift+click or drag a box to select several. Right-drag pans, right-click for more");
     hint->setObjectName("DimLabel");
     bar->addWidget(hint);
@@ -747,7 +747,9 @@ void SceneDocument::showContextMenu(const QPoint& globalPos)
     menu.addAction(icons::get("rotate-ccw"), "Rotate -90°\tCtrl+Shift+R", this, [this] { rotateSelected(-90); })->setEnabled(hasSel);
     menu.addSeparator();
     menu.addAction(icons::get("select-all"), "Select All\tCtrl+A", this, &SceneDocument::selectAll);
-    menu.addAction(icons::get("scan"), "Frame All\tF", m_view, &SceneView::frameAll);
+    menu.addAction(icons::get("scan"), hasSel ? "Frame Selection\tF" : "Frame All\tF", m_view, &SceneView::frameSelection);
+    if (hasSel)
+        menu.addAction("Frame All\tShift+F", m_view, &SceneView::frameAll);
     menu.exec(globalPos);
 }
 
@@ -853,131 +855,83 @@ QList<PropertyGroup> SceneDocument::propertyGroups()
     const QList<int> ids = ents;   // properties below apply to these (not to selected folders)
     auto setter = [&](std::function<bool(Entity&, const QString&, PropertyEditResult&)> apply) { return setterFor(ids, apply); };
     auto value = [&](std::function<QString(const Entity&)> get) { return common(ids, get); };
-    auto boolText = [](bool b) { return QString(b ? "true" : "false"); };
-    auto number = [&](double Entity::*field) {
-        return setter([field](Entity& e, const QString& v, PropertyEditResult& r) {
-            bool ok = false;
-            const double d = v.toDouble(&ok);
-            if (!ok) { r.error = "Not a number: " + v; return false; }
-            e.*field = d;
-            return true;
-        });
-    };
-    auto numberValue = [&](double Entity::*field) { return value([field](const Entity& e) { return num(e.*field); }); };
-    auto flag = [&](bool Entity::*field) {
-        return setter([field](Entity& e, const QString& v, PropertyEditResult&) { e.*field = v == "true"; return true; });
-    };
-    auto flagValue = [&](bool Entity::*field) { return value([field, boolText](const Entity& e) { return boolText(e.*field); }); };
 
-    PropertyGroup ident{"Entity", {}};
+    // Rows come from the shared property table (core/EntityProperties.cpp), in
+    // its order and groups. A few get a richer editor than plain text.
+    QList<PropertyGroup> groups;
+    auto groupFor = [&](const QString& title) -> PropertyGroup& {
+        for (PropertyGroup& g : groups)
+            if (g.title == title)
+                return g;
+        groups.append({title, {}});
+        return groups.last();
+    };
+    PropertyGroup& ident = groupFor("Entity");
     if (ids.size() > 1)
         ident.add("Editing", QStringLiteral("%1 entities (blank = they differ)").arg(ids.size()));
-    nameRow(ident, ids);
-    ident.addEditable("Visible", flagValue(&Entity::visible), PropertyRow::Bool, flag(&Entity::visible));
-    ident.addEditable("Z (draw order)", value([](const Entity& e) { return QString::number(e.z); }), PropertyRow::Integer,
-                      setter([](Entity& e, const QString& v, PropertyEditResult&) { e.z = v.toInt(); return true; }))
-        .min = -100000;
-    if (ids.size() == 1) {
-        const Entity& e = m_scene.entities[size_t(m_scene.indexOf(ids.first()))];
-        const int p = m_scene.indexOf(e.parent);
-        ident.add("Parent", p < 0 ? QString("(none)") : m_scene.entities[size_t(p)].name);
+
+    for (const EntityProperty& prop : entityProperties()) {
+        if (!prop.in(EntityProperty::Editor))
+            continue;
+        const EntityProperty* p = &prop;
+        const QString key = p->key;
+        PropertyGroup& g = groupFor(p->group);
+        const QString current = value([p](const Entity& e) { return p->toText(e); });
+        auto plainSetter = setter([p](Entity& e, const QString& v, PropertyEditResult& r) {
+            r.error = p->fromText(e, v);
+            return r.error.isEmpty();
+        });
+
+        if (key == "name") {
+            nameRow(g, ids);
+        } else if (key == "image") {
+            g.addPath(p->label, current, {"png", "jpg", "jpeg", "bmp", "gif", "svg"},
+                      setter([this](Entity& e, const QString& v, PropertyEditResult& r) {
+                if (!v.isEmpty() && !QFileInfo::exists(QDir(m_root).filePath(v))) {
+                    r.error = "No such file in the project: " + v;
+                    return false;
+                }
+                e.image = v;
+                return true;
+            }));
+        } else if (key == "font") {
+            g.addChoice(p->label, value([](const Entity& e) { return e.font.isEmpty() ? QString("Default") : e.font; }),
+                        fontChoices(), setter([this](Entity& e, const QString& v, PropertyEditResult& r) {
+                const QString f = v.trimmed();
+                if (f.isEmpty() || f.compare("Default", Qt::CaseInsensitive) == 0) { e.font.clear(); return true; }
+                const QString lower = f.toLower();
+                if ((lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc"))
+                    && !QFileInfo::exists(QDir(m_root).filePath(f))) {
+                    r.error = "No such font file in the project: " + f;
+                    return false;
+                }
+                e.font = f;
+                return true;
+            }), true);
+        } else if (p->type == EntityProperty::XAlign || p->type == EntityProperty::YAlign) {
+            // Named like the script enums (Enum.XAlignment.Left); the file stores "left".
+            const bool horizontal = p->type == EntityProperty::XAlign;
+            QStringList names;
+            for (int i = 0; i < 3; ++i)
+                names << alignChoiceName(TextAlign(i), horizontal);
+            g.addChoice(p->label, current, names, plainSetter);
+        } else {
+            static const QHash<int, PropertyRow::Kind> kinds{
+                {EntityProperty::Text, PropertyRow::Text}, {EntityProperty::Number, PropertyRow::Number},
+                {EntityProperty::Integer, PropertyRow::Integer}, {EntityProperty::Bool, PropertyRow::Bool},
+                {EntityProperty::Color, PropertyRow::Color}};
+            PropertyRow& row = g.addEditable(p->label, current, kinds.value(p->type, PropertyRow::Text), plainSetter);
+            if (p->type == EntityProperty::Integer)
+                row.min = -100000;
+        }
+
+        if (key == "z" && ids.size() == 1) {
+            const Entity& e = m_scene.entities[size_t(m_scene.indexOf(ids.first()))];
+            const int parent = m_scene.indexOf(e.parent);
+            g.add("Parent", parent < 0 ? QString("(none)") : m_scene.entities[size_t(parent)].name);
+        }
     }
-
-    PropertyGroup transform{"Transform", {}};
-    transform.addEditable("X", numberValue(&Entity::x), PropertyRow::Number, number(&Entity::x));
-    transform.addEditable("Y", numberValue(&Entity::y), PropertyRow::Number, number(&Entity::y));
-    transform.addEditable("Width", numberValue(&Entity::w), PropertyRow::Number, number(&Entity::w));
-    transform.addEditable("Height", numberValue(&Entity::h), PropertyRow::Number, number(&Entity::h));
-    transform.addEditable("Rotation", numberValue(&Entity::rotation), PropertyRow::Number, number(&Entity::rotation));
-
-    PropertyGroup look{"Appearance", {}};
-    look.addEditable("Color", value([](const Entity& e) { return e.color.alpha() == 255 ? e.color.name() : e.color.name(QColor::HexArgb); }),
-                     PropertyRow::Color, setter([](Entity& e, const QString& v, PropertyEditResult& r) {
-        const QColor c(v);
-        if (!c.isValid()) { r.error = "Not a colour: " + v; return false; }
-        e.color = c;
-        return true;
-    }));
-    look.addPath("Image", value([](const Entity& e) { return e.image; }), {"png", "jpg", "jpeg", "bmp", "gif", "svg"},
-                 setter([this](Entity& e, const QString& v, PropertyEditResult& r) {
-        if (!v.isEmpty() && !QFileInfo::exists(QDir(m_root).filePath(v))) {
-            r.error = "No such file in the project: " + v;
-            return false;
-        }
-        e.image = v;
-        return true;
-    }));
-
-    PropertyGroup text{"Text", {}};
-    text.addEditable("Text", value([](const Entity& e) { return e.text; }), PropertyRow::Text,
-                     setter([](Entity& e, const QString& v, PropertyEditResult&) { e.text = v; return true; }));
-    text.addChoice("Font", value([](const Entity& e) { return e.font.isEmpty() ? QString("Default") : e.font; }),
-                   fontChoices(), setter([this](Entity& e, const QString& v, PropertyEditResult& r) {
-        const QString f = v.trimmed();
-        if (f.isEmpty() || f.compare("Default", Qt::CaseInsensitive) == 0) { e.font.clear(); return true; }
-        const QString lower = f.toLower();
-        if ((lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc"))
-            && !QFileInfo::exists(QDir(m_root).filePath(f))) {
-            r.error = "No such font file in the project: " + f;
-            return false;
-        }
-        e.font = f;
-        return true;
-    }), true);
-    text.addEditable("Size", numberValue(&Entity::textSize), PropertyRow::Number,
-                     setter([](Entity& e, const QString& v, PropertyEditResult& r) {
-        bool ok = false;
-        const double s = v.toDouble(&ok);
-        if (!ok || s <= 0) { r.error = "The text size must be a number greater than 0"; return false; }
-        e.textSize = s;
-        return true;
-    }));
-    text.addEditable("Scaled (fit box)", flagValue(&Entity::textScaled), PropertyRow::Bool, flag(&Entity::textScaled));
-    text.addEditable("Color", value([](const Entity& e) { return e.textColor.alpha() == 255 ? e.textColor.name() : e.textColor.name(QColor::HexArgb); }),
-                     PropertyRow::Color, setter([](Entity& e, const QString& v, PropertyEditResult& r) {
-        const QColor c(v);
-        if (!c.isValid()) { r.error = "Not a colour: " + v; return false; }
-        e.textColor = c;
-        return true;
-    }));
-    text.addEditable("Bold", flagValue(&Entity::bold), PropertyRow::Bool, flag(&Entity::bold));
-    text.addEditable("Italic", flagValue(&Entity::italic), PropertyRow::Bool, flag(&Entity::italic));
-    text.addEditable("Underline", flagValue(&Entity::underline), PropertyRow::Bool, flag(&Entity::underline));
-    text.addEditable("Wrap", flagValue(&Entity::textWrap), PropertyRow::Bool, flag(&Entity::textWrap));
-    auto alignRow = [&](const QString& name, TextAlign Entity::*field, bool horizontal) {
-        const QStringList names = horizontal ? QStringList{"left", "center", "right"} : QStringList{"top", "center", "bottom"};
-        text.addChoice(name, value([field, horizontal](const Entity& e) { return textAlignName(e.*field, horizontal); }), names,
-                       setter([field, horizontal](Entity& e, const QString& v, PropertyEditResult& r) {
-            if (!parseTextAlign(v, horizontal, &(e.*field))) {
-                r.error = QString("Pick %1").arg(textAlignChoices(horizontal));
-                return false;
-            }
-            return true;
-        }));
-    };
-    alignRow("Align", &Entity::textXAlign, true);
-    alignRow("Vertical align", &Entity::textYAlign, false);
-
-    PropertyGroup phys{"Physics", {}};
-    phys.addEditable("Solid", flagValue(&Entity::solid), PropertyRow::Bool, flag(&Entity::solid));
-    phys.addEditable("Physics body", flagValue(&Entity::physics), PropertyRow::Bool, flag(&Entity::physics));
-    phys.addEditable("Anchored", flagValue(&Entity::anchored), PropertyRow::Bool, flag(&Entity::anchored));
-    phys.addEditable("Mass", numberValue(&Entity::mass), PropertyRow::Number,
-                     setter([](Entity& e, const QString& v, PropertyEditResult& r) {
-                         bool ok = false;
-                         const double m = v.toDouble(&ok);
-                         if (!ok || m <= 0) {
-                             r.error = "Mass must be a number greater than 0";
-                             return false;
-                         }
-                         e.mass = m;
-                         return true;
-                     }));
-    phys.addEditable("Gravity scale", numberValue(&Entity::gravityScale), PropertyRow::Number, number(&Entity::gravityScale));
-    phys.addEditable("Friction", numberValue(&Entity::friction), PropertyRow::Number, number(&Entity::friction));
-    phys.addEditable("Bounciness", numberValue(&Entity::bounciness), PropertyRow::Number, number(&Entity::bounciness));
-    phys.addEditable("Lock rotation", flagValue(&Entity::lockRotation), PropertyRow::Bool, flag(&Entity::lockRotation));
-    return {ident, transform, look, text, phys};
+    return groups;
 }
 
 } // namespace lumen

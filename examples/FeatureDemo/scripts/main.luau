@@ -8,7 +8,7 @@
 --               bounciness (ball, bounce pad), rotation (crates tumble)
 --   joints      a hinged seesaw and a wrecking ball on a rope (Joint.hinge / rope)
 --   forces      E pushes everything nearby away (applyImpulse), onCollide thuds
---   collisions  onTouch (coins, goal), overlaps (spinning hazard), world.query (clicks)
+--   collisions  onTouch (coi2908.2 ns, goal), overlaps (spinning hazard), world.query (clicks)
 --   camera      follow with smoothing, bounds, zoom, shake, screen <-> world
 --   task        wait, spawn, delay, defer, cancel
 --   Color       fromHex, fromRGB, fromHSV, lerp, toHex
@@ -18,7 +18,7 @@
 -- Press F5 in Studio to play. Changes to game.window (title, fullscreen) only
 -- show up in the exported game (Build > Build Game), since in Studio the game
 -- runs in the Viewport tab.
-
+ 
 
 local util = require("scripts/util")
 local Player = require("scripts/player")
@@ -39,20 +39,19 @@ end)
 
 -- The player and camera ----------------------------------------------------
 
-local player = Player.spawn()
+local player = Player.spawn(   )
 camera.follow(player, { smoothing = 0.85, offsetY = -40 })
 camera.setBounds(0, 0, LEVEL_W, LEVEL_H)   -- never show outside the level
 
--- HUD: an entity kept at the top-left of the screen every frame.
-local hud = world.spawn({ name = "HUD", w = 300, h = 28, color = "#99000000", z = 100 })
+-- HUD: screenSpace = true pins it to the window (x/y are window pixels), so
+-- camera movement, zoom and shake don't move it.
+local hud = world.spawn({ name = "HUD", x = 12, y = 12, w = 300, h = 28, color = "#99000000", z = 100, screenSpace = true })
 
 local score, total = 0, 0
 local startTime = game.time()
 local won = false
 
 local function placeHud()
-    local x, y = camera.screenToWorld(12, 12)
-    hud.x, hud.y = x, y
     hud.text = string.format("Coins %d / %d     Time %.1f", score, total, game.time() - startTime)
 end
 

@@ -115,6 +115,16 @@ void projectGroup(const QString& dir, QList<PropertyGroup>& out)
         if (!rel.isEmpty() && !QFile::exists(QDir(dir).filePath(rel))) { r.error = "No such file: " + rel; return false; }
         return editProject(dir, r, [&](Project& p) { p.startScene = rel; return true; });
     });
+    g.addPath("Icon", p.icon, {"png", "jpg", "jpeg", "bmp", "ico", "webp", "gif"},
+              [dir](const QString& v, PropertyEditResult& r) {
+        const QString rel = QDir::fromNativeSeparators(v.trimmed());
+        if (!rel.isEmpty()) {
+            const QString path = QDir(dir).filePath(rel);
+            if (!QFile::exists(path)) { r.error = "No such file: " + rel; return false; }
+            if (QImageReader(path).read().isNull()) { r.error = rel + " isn't an image Lumen2D can read."; return false; }
+        }
+        return editProject(dir, r, [&](Project& p) { p.icon = rel; return true; });
+    }); // the built game's .exe and window icon
     PropertyRow& w = g.addEditable("Window width", QString::number(p.windowWidth), PropertyRow::Integer,
                                    [dir](const QString& v, PropertyEditResult& r) {
         return editProject(dir, r, [&](Project& p) { p.windowWidth = v.toInt(); return true; });

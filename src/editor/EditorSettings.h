@@ -30,6 +30,7 @@ public:
     int indentWidth = 4;             // spaces per indent / visual tab width
     bool autocomplete = true;
     bool wordWrap = false;
+    bool autoClose = true;           // type ( [ { " ' and get the closing one too
 
     // Type checking (script/TypeChecker). Scripts can override the mode with
     // a first-line --!strict / --!nonstrict / --!nocheck comment.

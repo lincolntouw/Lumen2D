@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QStringList>
 
 #include <algorithm>
 
@@ -58,6 +59,7 @@ LuauRuntime::LuauRuntime(GameSession* session, const QString& projectRoot)
     api::registerJoint(m_L);
     api::registerCamera(m_L);
     api::registerTask(m_L);
+    api::registerEnum(m_L);
 
     // Freeze the built-in libraries/globals. Each script then runs in its own
     // thread with a private global table (see runFile).
@@ -337,6 +339,62 @@ bool LuauRuntime::runFile(const QString& relativePath)
 
     lua_pop(m_L, 1);   // the thread (kept alive by the scheduler if it waits)
     return ok;
+}
+
+LuauRuntime::CommandResult LuauRuntime::runCommand(const QString& code)
+{
+    CommandResult result;
+    if (code.trimmed().isEmpty())
+        return result;
+
+    // One sandboxed thread holds the command bar's globals; each command runs
+    // in a child thread of it (children share their parent's globals).
+    if (!m_commandEnvRef) {
+        lua_State* env = lua_newthread(m_L);
+        luaL_sandboxthread(env);
+        m_commandEnvRef = lua_ref(m_L, -1);
+        lua_pop(m_L, 1);
+    }
+    lua_getref(m_L, m_commandEnvRef);
+    lua_State* env = lua_tothread(m_L, -1);
+    lua_State* co = lua_newthread(env);
+
+    // As an expression first, so `player.x` shows its value; else a statement.
+    bool loaded = api::loadChunk(co, "command", ("return " + code).toUtf8());
+    if (!loaded) {
+        lua_settop(co, 0);
+        loaded = api::loadChunk(co, "command", code.toUtf8());
+    }
+    if (!loaded) {
+        result.ok = false;
+        result.text = api::toQString(co, -1);
+        log().error(result.text);
+    } else {
+        armWatchdog();
+        const int status = lua_resume(co, nullptr, 0);
+        disarmWatchdog();
+        if (status == LUA_OK) {
+            QStringList values;
+            for (int i = 1; i <= lua_gettop(co); ++i) {
+                size_t len = 0;
+                const char* s = luaL_tolstring(co, i, &len);
+                values << QString::fromUtf8(s, qsizetype(len));
+                lua_pop(co, 1);
+            }
+            result.text = values.join('\t');
+            if (!result.text.isEmpty())
+                log().info(result.text);
+        } else if (status == LUA_YIELD) {
+            result.waiting = true;   // task.wait(): the scheduler resumes it
+        } else {
+            result.ok = false;
+            result.text = lua_isstring(co, -1) ? api::toQString(co, -1) : QStringLiteral("error");
+            log().error(result.text);
+        }
+    }
+    lua_pop(env, 1);   // the command's thread (the scheduler keeps its own ref if it waits)
+    lua_pop(m_L, 1);   // env
+    return result;
 }
 
 void LuauRuntime::update(double dt)

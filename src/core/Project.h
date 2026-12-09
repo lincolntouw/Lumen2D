@@ -16,6 +16,7 @@ struct Project
     QString rootDir;                         // absolute folder that contains project.lumen
     QString mainScript = "scripts/main.luau"; // relative to rootDir
     QString startScene;                      // optional .scene loaded before the main script
+    QString icon;                            // optional image used as the built exe's and the window's icon
     int windowWidth = 960;
     int windowHeight = 540;
     QColor background = QColor("#1e1e24");

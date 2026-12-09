@@ -53,7 +53,8 @@ bool GameSession::start(const Project& project)
     m_running = true;
     m_clock.start();
     m_lastFrameNs = m_clock.nsecsElapsed();
-    m_timer.start();
+    if (!m_manualStepping)
+        m_timer.start();
     emit started();
 
     if (!project.startScene.isEmpty()) {
@@ -102,6 +103,16 @@ void GameSession::restart()
     start(p);
 }
 
+GameSession::CommandResult GameSession::runCommand(const QString& code)
+{
+    if (!m_running || !m_runtime)
+        return {false, QStringLiteral("The game isn't running: press Play first"), false};
+    log().system("> " + code.trimmed());
+    const LuauRuntime::CommandResult r = m_runtime->runCommand(code);
+    emit ticked(0);   // repaint now, even while paused
+    return {r.ok, r.text, r.waiting};
+}
+
 void GameSession::setPaused(bool paused)
 {
     if (!m_running || paused == m_paused)
@@ -126,7 +137,13 @@ void GameSession::onFrame()
     }
 
     // Clamp so a long hitch (e.g. dragging the window) doesn't teleport things.
-    const double dt = std::min(realDt, 0.1);
+    advance(std::min(realDt, 0.1));
+}
+
+void GameSession::advance(double dt)
+{
+    if (!m_running)
+        return;
     m_elapsed += dt;
     if (m_runtime)
         m_runtime->update(dt);

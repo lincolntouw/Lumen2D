@@ -1,4 +1,5 @@
 #include "CenterTabs.h"
+#include "ImageDocument.h"
 
 #include "Icons.h"
 #include "TabSwitcher.h"
@@ -34,7 +35,7 @@ constexpr const char* PathProperty = "lumenPath";
 
 bool isImage(const QString& ext)
 {
-    static const QStringList exts = {"png", "jpg", "jpeg", "bmp", "gif", "svg"};
+    static const QStringList exts = {"png", "jpg", "jpeg", "bmp", "gif", "svg", "webp", "ico"};
     return exts.contains(ext);
 }
 
@@ -208,22 +209,10 @@ bool CenterTabs::openFile(const QString& path)
     const QFileInfo info(path);
     const QString ext = info.suffix().toLower();
 
-    if (isImage(ext)) {
-        auto* label = new QLabel;
-        label->setPixmap(QPixmap(path));
-        label->setAlignment(Qt::AlignCenter);
-        auto* scroll = new QScrollArea;
-        scroll->setWidget(label);
-        scroll->setWidgetResizable(true);
-        scroll->setObjectName("ImagePreview");
-        scroll->setProperty(PathProperty, info.absoluteFilePath());
-        setCurrentIndex(addTab(scroll, icons::image(), info.fileName()));
-        setTabToolTip(currentIndex(), QDir::toNativeSeparators(path));
-        return true;
-    }
-
     EditorDocument* doc = nullptr;
-    if (ext == "scene") {
+    if (isImage(ext)) {
+        doc = new ImageDocument(info.absoluteFilePath());   // view, zoom, rotate, flip
+    } else if (ext == "scene") {
         doc = new SceneDocument(info.absoluteFilePath(), m_projectRoot);
     } else if (isTextFile(path)) {
         doc = new ScriptDocument(info.absoluteFilePath());

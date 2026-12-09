@@ -14,7 +14,8 @@ Release builds have none of this.
 | **F1** | Show the list of debug keys |
 | **Ctrl+1** | Pop out the **Output** window (print / warn / errors since startup) |
 | **Ctrl+2** | **Live Explorer**: every entity (as a tree) and its live properties, which you can edit; pause the game from it |
-| **Ctrl+3** | FPS / entity count / time overlay |
+| **Ctrl+3** | FPS / entity count / time overlay, plus **physics outlines**: collision boxes (green solid, purple anchored, orange moving, grey asleep, dashed = not solid), velocity lines, an on-ground dot and joints. Also in Studio: View > Physics Outlines |
+| **Ctrl+4** | **Command Bar**: type one line of Luau and press Enter to run it in the game (`world.find("Player").x = 100`, `print(#world.all())`). Expressions show their value; Up/Down recalls earlier lines |
 | **Ctrl+P** | Pause / resume |
 | **Ctrl+R** | Restart the game |
 

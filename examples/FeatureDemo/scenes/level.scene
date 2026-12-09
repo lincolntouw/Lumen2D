@@ -10,7 +10,8 @@
             "solid": true,
             "text": "Arrows / WASD: move   Space: jump\nPush the crates: the big one is heavy, the blue one slides\nE: push wave   Pink ball bounces, blue pad launches you\nClick: inspect or drop a box   Q: scan around you\nI: inventory window   Z: zoom   F: fullscreen\nR: respawn   Esc: quit",
             "textScaled": true,
-            "textSize": 12,
+            "textSize": 1,
+            "textXAlign": "left",
             "w": 460,
             "x": 48,
             "y": 128,
@@ -23,7 +24,8 @@
             "solid": true,
             "w": 2400,
             "x": 0,
-            "y": 480
+            "y": 480,
+            "z": 13
         },
         {
             "color": "#3a4150",
@@ -48,6 +50,7 @@
             "h": 20,
             "name": "Platform",
             "solid": true,
+            "textSize": 1,
             "w": 160,
             "x": 300,
             "y": 390
@@ -206,6 +209,7 @@
             "name": "Ice Block",
             "physics": true,
             "solid": true,
+            "textSize": 1,
             "x": 200,
             "y": 448
         },
@@ -235,6 +239,7 @@
             "name": "Ball",
             "physics": true,
             "solid": true,
+            "textSize": 1,
             "w": 28,
             "x": 250,
             "y": 200

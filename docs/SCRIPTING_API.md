@@ -97,9 +97,10 @@ Read and write properties directly: `player.x += 5`.
 | `bold`, `italic`, `underline` | boolean | `false` | |
 | `textScaled` | boolean | `false` | make the text as big as fits the box (ignores `textSize`) |
 | `textWrap` | boolean | `true` | break long lines at the box's width |
-| `textXAlign` | string | `"center"` | `"left"`, `"center"` or `"right"` |
-| `textYAlign` | string | `"center"` | `"top"`, `"center"` or `"bottom"` |
+| `textXAlign` | EnumItem | `Enum.XAlignment.Center` | `Enum.XAlignment.Left`, `Center` or `Right` (the name as a string, like `"left"`, also works) |
+| `textYAlign` | EnumItem | `Enum.YAlignment.Center` | `Enum.YAlignment.Top`, `Center` or `Bottom` (or `"top"` etc.) |
 | `visible` | boolean | `true` | |
+| `screenSpace` | boolean | `false` | fixed to the screen (HUD): see below |
 | `z` | integer | `0` | draw order: higher is drawn on top |
 | `id` | integer | | read-only, unique |
 | `alive` | boolean | | read-only, `false` after it's destroyed |
@@ -130,6 +131,20 @@ Read and write properties directly: `player.x += 5`.
 
 `typeof(entity) == "Entity"`, and two references to the same entity are `==`.
 
+### Screen space (HUD)
+
+Set `screenSpace = true` to pin an entity to the window, like a score counter or a health bar.
+Its `x`/`y` are then window pixels from the top-left, and camera movement, zoom and
+`camera.shake` don't move it. Screen-space entities are drawn on top of the world (ordered by
+`z` among themselves) and aren't part of physics.
+
+```lua
+local hud = world.spawn({ x = 12, y = 12, w = 180, h = 30, color = "#99000000",
+    text = "Coins 0", screenSpace = true })
+```
+
+To click one, compare it with `input.mouseScreenPosition()` rather than `input.mousePosition()`.
+
 ### Text
 
 Any entity can show text in its box. Give it a transparent `color` for a plain label:
@@ -138,7 +153,7 @@ Any entity can show text in its box. Give it a transparent `color` for a plain l
 local title = world.spawn({ x = 40, y = 30, w = 400, h = 60, color = "#00000000",
     text = "LEVEL 1", font = "assets/pixel.ttf", textScaled = true, textColor = "#ffcc00" })
 local score = world.spawn({ x = 40, y = 100, w = 300, h = 24, color = "#00000000",
-    text = "Score 0", textSize = 18, bold = true, textXAlign = "left" })
+    text = "Score 0", textSize = 18, bold = true, textXAlign = Enum.XAlignment.Left })
 score.text = "Score 10"
 ```
 
@@ -279,6 +294,28 @@ local bar = world.spawn({ x = 700, y = 300, w = 160, h = 12, physics = true, sol
 Joint.hinge(bar, nil, { motorSpeed = 90 })
 ```
 
+## `Enum`
+
+Some properties take one of a fixed set of choices. Each choice is an **EnumItem**:
+
+| Enum | Items | Used by |
+|---|---|---|
+| `Enum.XAlignment` | `Left` (0), `Center` (1), `Right` (2) | `entity.textXAlign` |
+| `Enum.YAlignment` | `Top` (0), `Center` (1), `Bottom` (2) | `entity.textYAlign` |
+
+```lua
+local label = world.spawn({ text = "Hi", textXAlign = Enum.XAlignment.Left })
+local a = label.textXAlign          -- Enum.XAlignment.Left
+print(a.Name, a.Value, a.EnumType)  -- Left  0  Enum.XAlignment
+if a == Enum.XAlignment.Left then label.textXAlign = Enum.XAlignment.Right end
+for _, item in Enum.YAlignment:GetEnumItems() do print(item) end  -- Enum.YAlignment.Top ...
+for _, enum in Enum:GetEnums() do print(enum) end
+```
+
+- Compare items with `==`. `tostring(item)` gives `"Enum.XAlignment.Left"`.
+- Where a property takes an enum, its name as a string also works (`"left"`, any case). Reading the property always gives the EnumItem.
+- Enums can't be changed, and a typo like `Enum.XAlignment.Middle` is an error that lists the real items.
+
 ## `Color`
 
 An immutable colour with components from 0 to 1.
@@ -376,6 +413,7 @@ end
 | `input.isKeyDown(name) -> boolean` | Key names: `"A"`..`"Z"`, `"0"`..`"9"`, `"Space"`, `"Left"`, `"Right"`, `"Up"`, `"Down"`, `"Shift"`, `"Ctrl"`, `"Return"`, `"Escape"`, `"F1"`..`"F12"`, ... |
 | `input.isMouseDown() -> boolean` | Left mouse button |
 | `input.mousePosition() -> x, y` | Mouse position in **world** coordinates |
+| `input.mouseScreenPosition() -> x, y` | Mouse position in **window pixels** (for `screenSpace` entities, e.g. HUD buttons) |
 
 ## `game`
 

@@ -24,8 +24,8 @@ enum class Kind { None, Static, Kinematic, Dynamic };
 
 Kind kindOf(const Entity& e)
 {
-    if (e.folder || e.w <= 0 || e.h <= 0)
-        return Kind::None;
+    if (e.folder || e.screenSpace || e.w <= 0 || e.h <= 0)
+        return Kind::None;   // screen-space entities (HUD) aren't in the physics world
     if (e.anchored)
         return Kind::Kinematic;
     if (e.physics)
@@ -819,6 +819,27 @@ void PhysicsWorld::destroyJoint(int joint)
     if (b2Joint_IsValid(it->second.id))
         b2DestroyJoint(it->second.id);
     d->joints.erase(it);
+}
+
+std::vector<PhysicsWorld::DebugJoint> PhysicsWorld::debugJoints() const
+{
+    std::vector<DebugJoint> out;
+    for (const auto& [handle, j] : d->joints) {
+        if (!b2Joint_IsValid(j.id))
+            continue;
+        const b2Vec2 a = b2Body_GetWorldPoint(b2Joint_GetBodyA(j.id), b2Joint_GetLocalAnchorA(j.id));
+        const b2Vec2 b = b2Body_GetWorldPoint(b2Joint_GetBodyB(j.id), b2Joint_GetLocalAnchorB(j.id));
+        out.push_back({j.kind, QPointF(a.x, a.y), QPointF(b.x, b.y)});
+    }
+    return out;
+}
+
+int PhysicsWorld::bodyState(int entityId) const
+{
+    auto it = d->bodies.find(entityId);
+    if (it == d->bodies.end() || !b2Body_IsValid(it->second.body))
+        return -1;
+    return b2Body_IsAwake(it->second.body) ? 1 : 0;
 }
 
 PhysicsWorld::JointKind PhysicsWorld::jointKind(int joint) const

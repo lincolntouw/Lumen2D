@@ -54,6 +54,13 @@ void pushColor(lua_State* L, const QColor& c);
 // A Color value or a colour string ("#ff8800", "red") at `idx`; errors otherwise.
 QColor checkColor(lua_State* L, int idx);
 
+// ---- Enum (Enum.cpp) ----
+enum class EnumId { XAlignment, YAlignment };   // same order as enumDefs() in Enum.cpp
+void pushEnumItem(lua_State* L, EnumId e, int value);
+// The value of an Enum item of `e` at `idx` (its name as a string works too,
+// any case). Errors otherwise, naming the property `what`.
+int checkEnumItem(lua_State* L, int idx, EnumId e, const char* what);
+
 // ---- bindings shared by two libraries (World.cpp, used by Camera.cpp) ----
 int worldSetCamera(lua_State* L);
 int worldGetCamera(lua_State* L);
@@ -70,5 +77,6 @@ void registerTask(lua_State* L);
 void registerColor(lua_State* L);
 void registerWindow(lua_State* L);   // after registerGame (adds game.window)
 void registerJoint(lua_State* L);
+void registerEnum(lua_State* L);
 
 } // namespace lumen::api

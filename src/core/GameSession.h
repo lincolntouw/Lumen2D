@@ -60,6 +60,18 @@ public:
     int highlightedEntity = 0;
     void setPaused(bool paused);
 
+    // Runs one frame of dt seconds: scripts, physics, touches, camera. The
+    // frame timer calls it with the real time since the last frame.
+    void advance(double dt);
+    // Tests: start() doesn't start the frame timer; call advance() yourself
+    // (e.g. 1/60 at a time) so runs are repeatable.
+    void setManualStepping(bool on) { m_manualStepping = on; }
+
+    // The command bar: one line of Luau in the running game (see
+    // LuauRuntime::runCommand). Fails with a message when nothing is running.
+    struct CommandResult { bool ok = true; QString text; bool waiting = false; };
+    CommandResult runCommand(const QString& code);
+
     GameWorld& world() { return m_world; }
     PhysicsWorld& physics() { return *m_physics; }   // Box2D: bodies, forces, joints
     InputState& input() { return m_input; }
@@ -106,6 +118,7 @@ private:
     double m_fps = 0;
     bool m_running = false;
     bool m_paused = false;
+    bool m_manualStepping = false;
     QSize m_viewportSize{960, 540};
     QWidget* m_hostWindow = nullptr;
     std::map<int, GameWindowState> m_windows;

@@ -48,12 +48,14 @@ type EntityProps = {
     textScaled: boolean?,
     --- Break long lines at the box's width. Default true.
     textWrap: boolean?,
-    --- "left", "center" or "right". Default "center".
-    textXAlign: ("left" | "center" | "right")?,
-    --- "top", "center" or "bottom". Default "center".
-    textYAlign: ("top" | "center" | "bottom")?,
+    --- Enum.XAlignment.Left, Center or Right (or its name as a string). Default Center.
+    textXAlign: (EnumItem | string)?,
+    --- Enum.YAlignment.Top, Center or Bottom (or its name as a string). Default Center.
+    textYAlign: (EnumItem | string)?,
     --- Hidden entities are not drawn. Default true.
     visible: boolean?,
+    --- Fixed to the screen (HUD, score counters): x/y are window pixels and the camera, zoom and shake don't move it. Not part of physics. Default false.
+    screenSpace: boolean?,
     --- Draw order: higher is drawn on top. Default 0.
     z: number?,
     --- Physics bodies can't move through it (walls, floors). Default false.
@@ -192,6 +194,36 @@ declare extern type Color with
     function lerp(self, other: Color, t: number): Color
 end
 
+--- A list of named choices, like Enum.XAlignment.
+declare extern type Enum with
+    --- Every item of this enum, in Value order.
+    function GetEnumItems(self): { EnumItem }
+end
+
+--- One choice of an enum, like Enum.XAlignment.Left. Compare items with ==.
+declare extern type EnumItem with
+    --- The item's name, e.g. "Left".
+    Name: string
+    --- The item's number, starting at 0.
+    Value: number
+    --- The enum it belongs to, e.g. Enum.XAlignment. (Typed any so it can be compared with ==.)
+    EnumType: any
+end
+
+--- Horizontal alignment: Left, Center or Right.
+declare extern type XAlignment extends Enum with
+    Left: EnumItem
+    Center: EnumItem
+    Right: EnumItem
+end
+
+--- Vertical alignment: Top, Center or Bottom.
+declare extern type YAlignment extends Enum with
+    Top: EnumItem
+    Center: EnumItem
+    Bottom: EnumItem
+end
+
 --- Something in the game world: a coloured box, an image or a label.
 declare extern type Entity with
     --- Name used by world.find.
@@ -228,12 +260,14 @@ declare extern type Entity with
     textScaled: boolean
     --- Break long lines at the box's width.
     textWrap: boolean
-    --- Horizontal text alignment: "left", "center" or "right".
-    textXAlign: string
-    --- Vertical text alignment: "top", "center" or "bottom".
-    textYAlign: string
+    --- Horizontal text alignment: an Enum.XAlignment item. You can also assign "left" etc.
+    textXAlign: EnumItem
+    --- Vertical text alignment: an Enum.YAlignment item. You can also assign "top" etc.
+    textYAlign: EnumItem
     --- Hidden entities are not drawn.
     visible: boolean
+    --- Fixed to the screen (HUD): x/y are window pixels; the camera doesn't move it.
+    screenSpace: boolean
     --- Draw order: higher is drawn on top.
     z: number
     --- Physics bodies can't move through it: use it for walls, floors and platforms. Two physics bodies push each other if either is solid.
@@ -392,6 +426,8 @@ declare input: {
     isMouseDown: () -> boolean,
     --- Mouse position in world coordinates.
     mousePosition: () -> (number, number),
+    --- Mouse position in window pixels: compare with screenSpace entities (HUD buttons).
+    mouseScreenPosition: () -> (number, number),
 }
 
 --- The game loop and screen.
@@ -476,6 +512,16 @@ declare Color: {
     fromHSV: (h: number, s: number, v: number, a: number?) -> Color,
     --- A colour from "#rgb", "#rrggbb", "#aarrggbb" or a name like "red".
     fromHex: (hex: string) -> Color,
+}
+
+--- Named choices for properties like entity.textXAlign.
+declare Enum: {
+    --- Left, Center, Right.
+    XAlignment: XAlignment,
+    --- Top, Center, Bottom.
+    YAlignment: YAlignment,
+    --- Every enum.
+    GetEnums: (self: any) -> { Enum },
 }
 
 --- Writes a warning (orange) to Output.

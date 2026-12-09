@@ -5,11 +5,11 @@
 //
 // To add a new entity property:
 //   1. add the field to Entity below,
-//   2. expose it to scripts in api/Entity.cpp and ApiCommon.cpp (setEntityField),
-//   3. save/load it in Scene.cpp,
-//   4. draw it in EntityPainter.cpp if it's visual (and add it to the scene
-//      editor's properties in editor/scene/SceneDocument.cpp),
-//   5. document it in docs/SCRIPTING_API.md and editor/resources/api/lumen.d.luau.
+//   2. add one line for it in core/EntityProperties.cpp: that makes it work
+//      in scripts, .scene files, the scene editor and the Live Explorer,
+//   3. draw it in EntityPainter.cpp if it's visual,
+//   4. document it in docs/SCRIPTING_API.md and editor/resources/api/lumen.d.luau
+//      (tests/test_scene.cpp checks that it saves and loads).
 
 #include <QColor>
 #include <QPointF>
@@ -21,7 +21,8 @@
 namespace lumen {
 
 // Where an entity's text sits in its box, per axis: left/top, centre, right/bottom.
-enum class TextAlign { Start, Center, End };
+// Values match Enum.XAlignment / Enum.YAlignment in scripts (api/Enum.cpp).
+enum class TextAlign { Start = 0, Center = 1, End = 2 };
 
 // Horizontal names: "left", "center", "right"; vertical: "top", "center", "bottom".
 QString textAlignName(TextAlign a, bool horizontal);
@@ -40,6 +41,7 @@ struct Entity
     QString image;                // optional, path relative to the project folder
     QString text;                 // optional label drawn in the box
     bool visible = true;
+    bool screenSpace = false;     // fixed to the screen: x/y are window pixels; camera, zoom and shake don't move it (HUD)
 
     // How the text looks (core/EntityPainter.cpp draws it).
     QString font;                 // "" = default; a font family ("Arial") or a font file in the project ("assets/pixel.ttf")

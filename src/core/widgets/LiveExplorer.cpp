@@ -1,5 +1,6 @@
 #include "core/widgets/LiveExplorer.h"
 
+#include "core/EntityProperties.h"
 #include "core/GameSession.h"
 
 #include <QAction>
@@ -18,6 +19,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <cstring>
 #include <set>
 
 namespace lumen {
@@ -38,7 +40,6 @@ QString fmt(double v)
     return s == "-0" ? "0" : s;
 }
 
-QString colorText(const QColor& c) { return c.alpha() == 255 ? c.name() : c.name(QColor::HexArgb); }
 
 QString kindOf(const Entity& e)
 {
@@ -61,86 +62,41 @@ QIcon swatch(const QColor& c)
 
 using P = LiveExplorer::Property;
 
-// Number setter for a double field, with an optional check.
-P number(const QString& group, const QString& name, double Entity::*field,
-         std::function<QString(double)> check = {})
-{
-    return {group, name, P::Number,
-            [field](const Entity& e) { return fmt(e.*field); },
-            [field, check](Entity& e, const QString& v) -> QString {
-                bool ok = false;
-                const double d = v.trimmed().toDouble(&ok);
-                if (!ok) return "Not a number: " + v;
-                if (check) { const QString err = check(d); if (!err.isEmpty()) return err; }
-                e.*field = d;
-                return {};
-            }};
-}
-
-P flag(const QString& group, const QString& name, bool Entity::*field)
-{
-    return {group, name, P::Bool,
-            [field](const Entity& e) { return QString(e.*field ? "true" : "false"); },
-            [field](Entity& e, const QString& v) { e.*field = v == "true"; return QString(); }};
-}
-
+// The rows: the shared entity property table (core/EntityProperties.cpp),
+// plus a few read-only facts.
 std::vector<P> entityProperties(GameSession* session)
 {
-    auto nonNegative = [](double d) { return d < 0 ? QString("Must be 0 or more") : QString(); };
-    std::vector<P> out = {
-        {"Entity", "name", P::Text, [](const Entity& e) { return e.name; },
-         [](Entity& e, const QString& v) { if (v.trimmed().isEmpty()) return QString("The name can't be empty"); e.name = v.trimmed(); return QString(); }},
-        {"Entity", "id", P::ReadOnly, [](const Entity& e) { return QString::number(e.id); }, {}},
-        {"Entity", "parent", P::ReadOnly, [session](const Entity& e) {
-             const Entity* p = e.parent ? session->world().find(e.parent) : nullptr;
-             return p ? QStringLiteral("%1 (#%2)").arg(p->name).arg(p->id) : QString("(none)");
-         }, {}},
-        flag("Entity", "folder", &Entity::folder),
-        flag("Entity", "visible", &Entity::visible),
-        {"Entity", "z", P::Integer, [](const Entity& e) { return QString::number(e.z); },
-         [](Entity& e, const QString& v) { bool ok = false; const int z = v.trimmed().toInt(&ok); if (!ok) return "Not a whole number: " + v; e.z = z; return QString(); }},
-
-        number("Transform", "x", &Entity::x),
-        number("Transform", "y", &Entity::y),
-        number("Transform", "w", &Entity::w, nonNegative),
-        number("Transform", "h", &Entity::h, nonNegative),
-        number("Transform", "rotation", &Entity::rotation),
-
-        {"Appearance", "color", P::Color, [](const Entity& e) { return colorText(e.color); },
-         [](Entity& e, const QString& v) { const QColor c(v.trimmed()); if (!c.isValid()) return "Not a colour: " + v; e.color = c; return QString(); }},
-        {"Appearance", "image", P::Text, [](const Entity& e) { return e.image; },
-         [](Entity& e, const QString& v) { e.image = v.trimmed(); return QString(); }},
-
-        {"Text", "text", P::Text, [](const Entity& e) { return e.text; },
-         [](Entity& e, const QString& v) { e.text = v; return QString(); }},
-        {"Text", "font", P::Text, [](const Entity& e) { return e.font; },
-         [](Entity& e, const QString& v) { e.font = v.trimmed(); return QString(); }},
-        number("Text", "textSize", &Entity::textSize, [](double d) { return d > 0 ? QString() : QString("textSize must be greater than 0"); }),
-        {"Text", "textColor", P::Color, [](const Entity& e) { return colorText(e.textColor); },
-         [](Entity& e, const QString& v) { const QColor c(v.trimmed()); if (!c.isValid()) return "Not a colour: " + v; e.textColor = c; return QString(); }},
-        flag("Text", "bold", &Entity::bold),
-        flag("Text", "italic", &Entity::italic),
-        flag("Text", "underline", &Entity::underline),
-        flag("Text", "textScaled", &Entity::textScaled),
-        flag("Text", "textWrap", &Entity::textWrap),
-        {"Text", "textXAlign", P::Text, [](const Entity& e) { return textAlignName(e.textXAlign, true); },
-         [](Entity& e, const QString& v) { return parseTextAlign(v, true, &e.textXAlign) ? QString() : "Must be " + textAlignChoices(true); }},
-        {"Text", "textYAlign", P::Text, [](const Entity& e) { return textAlignName(e.textYAlign, false); },
-         [](Entity& e, const QString& v) { return parseTextAlign(v, false, &e.textYAlign) ? QString() : "Must be " + textAlignChoices(false); }},
-
-        flag("Physics", "solid", &Entity::solid),
-        flag("Physics", "physics", &Entity::physics),
-        flag("Physics", "anchored", &Entity::anchored),
-        number("Physics", "vx", &Entity::vx),
-        number("Physics", "vy", &Entity::vy),
-        number("Physics", "angularVelocity", &Entity::angularVelocity),
-        number("Physics", "mass", &Entity::mass, [](double d) { return d > 0 ? QString() : QString("Mass must be greater than 0"); }),
-        number("Physics", "gravityScale", &Entity::gravityScale),
-        number("Physics", "friction", &Entity::friction, nonNegative),
-        number("Physics", "bounciness", &Entity::bounciness, nonNegative),
-        flag("Physics", "lockRotation", &Entity::lockRotation),
-        {"Physics", "onGround", P::ReadOnly, [](const Entity& e) { return QString(e.onGround ? "true" : "false"); }, {}},
+    std::vector<P> out;
+    auto addReadOnly = [&](const QString& group, const QString& name, std::function<QString(const Entity&)> get) {
+        out.push_back({group, name, P::ReadOnly, std::move(get), {}});
     };
+    for (const EntityProperty& prop : lumen::entityProperties()) {
+        if (!prop.in(EntityProperty::Live))
+            continue;
+        const EntityProperty* p = &prop;   // the table lives forever
+        P::Type type = P::Text;
+        switch (p->type) {
+        case EntityProperty::Number:  type = P::Number; break;
+        case EntityProperty::Integer: type = P::Integer; break;
+        case EntityProperty::Bool:    type = P::Bool; break;
+        case EntityProperty::Color:   type = P::Color; break;
+        default:                      type = P::Text; break;
+        }
+        // Numbers change every frame here: two decimals is plenty.
+        auto get = p->type == EntityProperty::Number
+                       ? std::function<QString(const Entity&)>([p](const Entity& e) { return fmt(e.*(p->number)); })
+                       : std::function<QString(const Entity&)>([p](const Entity& e) { return p->toText(e); });
+        out.push_back({p->group, p->key, type, get, [p](Entity& e, const QString& v) { return p->fromText(e, v); }});
+
+        if (std::strcmp(p->key, "name") == 0) {
+            addReadOnly("Entity", "id", [](const Entity& e) { return QString::number(e.id); });
+            addReadOnly("Entity", "parent", [session](const Entity& e) {
+                const Entity* parent = e.parent ? session->world().find(e.parent) : nullptr;
+                return parent ? QStringLiteral("%1 (#%2)").arg(parent->name).arg(parent->id) : QString("(none)");
+            });
+        }
+    }
+    addReadOnly("Physics", "onGround", [](const Entity& e) { return QString(e.onGround ? "true" : "false"); });
     return out;
 }
 
@@ -473,7 +429,7 @@ void LiveExplorer::onPropertyDoubleClicked(QTreeWidgetItem* item, int)
         return;
     const QColor picked = QColorDialog::getColor(e->color, this, "Colour", QColorDialog::ShowAlphaChannel);
     if (picked.isValid())
-        apply(i, colorText(picked));
+        apply(i, colorToText(picked));
 }
 
 void LiveExplorer::apply(int propertyIndex, const QString& value)

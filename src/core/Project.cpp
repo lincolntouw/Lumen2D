@@ -37,6 +37,7 @@ bool Project::loadFromFolder(const QString& dir, Project* out, QString* error)
     p.name = o.value("name").toString(p.name);
     p.mainScript = o.value("main").toString(p.mainScript);
     p.startScene = o.value("scene").toString();
+    p.icon = o.value("icon").toString();
     const QJsonObject window = o.value("window").toObject();
     p.windowWidth = window.value("width").toInt(p.windowWidth);
     p.windowHeight = window.value("height").toInt(p.windowHeight);
@@ -60,6 +61,8 @@ bool Project::save(QString* error) const
     o["main"] = mainScript;
     if (!startScene.isEmpty())
         o["scene"] = startScene;
+    if (!icon.isEmpty())
+        o["icon"] = icon;
     o["window"] = window;
     o["background"] = background.name();
 

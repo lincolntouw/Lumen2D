@@ -25,6 +25,7 @@ public:
     void setProjectBackground(const QColor& color);
 
     GameSession* session() const { return m_session; }
+    GameView* view() const { return m_view; }
 
 signals:
     void playStateChanged(bool playing);

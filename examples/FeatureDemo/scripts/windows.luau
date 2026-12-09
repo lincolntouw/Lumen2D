@@ -36,10 +36,11 @@ function Windows.toggleInventory()
     w:center()
     w:onResize(function(width, height)
         print(string.format("Inventory resized to %.0fx%.0f", width, height))
-    end)
+     end)  
     w:onClose(function()
         print("Inventory closed")
-    end)
+    end) 
+
     inventory = w
 end
 

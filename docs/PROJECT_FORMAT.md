@@ -21,6 +21,10 @@ My Game/
 They're safe to delete. Projects made with an older Studio won't have them: copy
 `src/editor/resources/api/lumen.d.luau` from the engine if you want them.
 
+Studio hides `types/` in its Explorer, opens `types/lumen.d.luau` read-only if you open it
+another way, and rewrites it when you open the project with a Studio whose API has changed, so
+VS Code always sees the current API. Don't edit it by hand: your changes would be replaced.
+
 Any folder can be opened with **File > Open Folder**. Without a `project.lumen` the defaults
 below are used.
 
@@ -43,6 +47,7 @@ below are used.
 | `name` | folder name | Game name: window title and exported `.exe` name |
 | `main` | `"scripts/main.luau"` | Script that runs when the game starts (relative path) |
 | `scene` | none | Optional `.scene` file loaded before the main script runs |
+| `icon` | none | Optional image (`.png`, `.jpg`, `.ico`, ...) used as the exported `.exe`'s icon and the game window's icon |
 | `window.width` / `window.height` | `960` / `540` | Initial window size of the exported game |
 | `background` | `"#1e1e24"` | Clear colour |
 

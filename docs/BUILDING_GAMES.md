@@ -4,6 +4,13 @@
 
 The default output folder is `<project>/builds/<Game Name>` or `<Game Name> (Demo)`.
 
+**Icon:** pick any image in the dialog's **Icon** row (or set **Icon** in the project's
+properties). It becomes the `.exe`'s icon in Explorer and the game window's icon. Square images
+of 256×256 or bigger look best; others are centred with transparent edges. An image from outside
+the project is copied into `assets/` first, and the choice is saved as `"icon"` in `project.lumen`.
+Explorer caches icons, so if an old build folder still shows the old icon, it usually updates
+after a moment or after renaming the folder.
+
 ## What you get
 
 ```
@@ -28,12 +35,20 @@ Zip the whole folder to share it.
 start it loads `game/project.lumen` and runs the main script, using the same `core` code as the
 editor's Play.
 
-Code: `src/editor/build/GameBuilder.cpp`.
+The build runs in the background, so you can keep working. The status bar shows what it's
+doing (copying the player, copying game files, ...), how many files are done, and a **Cancel**
+button (x). A cancelled build deletes its half-copied folder. The bar flashes green when the
+build succeeds and red if it fails or is cancelled; failures are explained in Output. Closing
+the editor during a build cancels it. Only one build runs at a time.
+
+Code: `src/editor/build/GameBuilder.cpp` (the export) and `BuildTask.cpp` (worker thread +
+progress bar).
 
 ## Safety
 
 A rebuild **replaces** the output folder, but only if that folder has the `.lumen-build`
-marker from a previous build. Lumen2D refuses to build into a non-empty folder it didn't create,
+marker from a previous build (written as soon as a build starts, so even a failed build's
+folder can be replaced next time). Lumen2D refuses to build into a non-empty folder it didn't create,
 and into the project folder or one of its parents.
 
 ## Testing without exporting
@@ -45,5 +60,4 @@ and into the project folder or one of its parents.
 
 ## Ideas for later
 
-Packing `game/` into one archive, a custom exe icon and version info, an installer, and
-building on a background thread so big projects don't block the editor.
+Packing `game/` into one archive, exe version info, and an installer.

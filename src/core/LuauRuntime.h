@@ -40,6 +40,18 @@ public:
     // Errors are sent to the LogBus; returns false on failure.
     bool runFile(const QString& relativePath);
 
+    // The command bar: runs one line of Luau in the running game. An
+    // expression ("world.find('Player').x") gives its value back. Commands
+    // share their own globals (x = 5, then x), not the scripts' locals.
+    // Errors are logged too; `ok` = no error.
+    struct CommandResult
+    {
+        bool ok = true;
+        QString text;   // the values returned (tab-separated), or the error
+        bool waiting = false;   // it called task.wait: the rest runs later
+    };
+    CommandResult runCommand(const QString& code);
+
     // Once per frame: calls every game.onUpdate(fn), then resumes tasks that
     // are due (task.wait / task.delay / task.defer).
     void update(double dt);
@@ -108,6 +120,7 @@ private:
     std::vector<lua_State*> m_cancelledThisPass;
     QElapsedTimer m_watchdog;
     int m_watchdogDepth = 0;
+    int m_commandEnvRef = 0;   // thread whose globals the command bar uses (0 = not made yet)
 };
 
 } // namespace lumen

@@ -7,6 +7,7 @@ add_library(lumen_core STATIC
     Project.h           Project.cpp
     BuildInfo.h         BuildInfo.cpp
     GameWorld.h         GameWorld.cpp
+    EntityProperties.h  EntityProperties.cpp
     InputState.h
     GameSession.h       GameSession.cpp
     LuauRuntime.h       LuauRuntime.cpp
@@ -20,6 +21,7 @@ add_library(lumen_core STATIC
     api/Game.cpp
     api/Camera.cpp
     api/Task.cpp
+    api/Enum.cpp
     api/Window.cpp
     Physics.h           Physics.cpp
     PhysicsWorld.h      PhysicsWorld.cpp
@@ -29,6 +31,7 @@ add_library(lumen_core STATIC
     Theme.h             Theme.cpp
     widgets/OutputView.h    widgets/OutputView.cpp
     widgets/LiveExplorer.h  widgets/LiveExplorer.cpp
+    widgets/CommandBar.h    widgets/CommandBar.cpp
     resources/core.qrc
 )
 

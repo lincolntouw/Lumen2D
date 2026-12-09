@@ -83,6 +83,11 @@ public:
     double jointLength(int joint) const;           // rope / spring
     void setJointLength(int joint, double length);
 
+    // For the debug overlay (demo builds, Ctrl+3).
+    struct DebugJoint { JointKind kind; QPointF a, b; };   // world anchor points
+    std::vector<DebugJoint> debugJoints() const;
+    int bodyState(int entityId) const;   // -1 = no body, 0 = asleep, 1 = awake
+
 private:
     struct Impl;
     std::unique_ptr<Impl> d;

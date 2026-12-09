@@ -5,9 +5,11 @@ Lumen2D/
 ├─ CMakeLists.txt          top-level build
 ├─ cmake/                  Luau download + Qt deployment helpers
 ├─ docs/                   you are here
+├─ tests/                  automated tests (QtTest + CTest), see BUILDING.md
+├─ tools/                  build.ps1 / test.bat (Build.bat wraps build.ps1)
 └─ src/
    ├─ core/                shared library: used by the editor AND the player
-   ├─ editor/              Lumen2D Studio (the editor app)
+   ├─ editor/              Lumen2D Studio: the lumen_editor library + main.cpp
    └─ player/              Lumen2DPlayer (the runtime exported games ship with)
 ```
 
@@ -33,13 +35,14 @@ A game must behave **the same** when you press F5 in the editor and when it runs
 | `Project` | Reads and writes `project.lumen` (see PROJECT_FORMAT.md) |
 | `BuildInfo` | Reads and writes `build.json` inside exported games (demo flag, ...) |
 | `GameWorld` | Plain data: entities and camera. No Luau or Qt widgets |
+| `EntityProperties` | **One table of every plain entity property** (key, type, group, editor label, limits, saved / editor / live). Scripts (`api/Entity.cpp`), `.scene` files (`Scene.cpp`), the Live Explorer and the scene editor all read and write properties through it |
 | `Scene` | Reads and writes `.scene` files (entities as JSON, children nested under their parent; see PROJECT_FORMAT.md). Used by `world.loadScene`, the start scene and the editor's scene editor |
 | `InputState` | Keys and mouse currently pressed |
-| `GameSession` | One "play": owns world, input and runtime, and runs the ~60 fps loop (scripts' `onUpdate`, then `physics::step`, then touch events, then the camera). Also keeps the game's windows (`GameWindowState`): `game.window` is the host window (the player's `PlayerWindow`; none in the editor) and `Window.new` windows are owned and closed on stop |
+| `GameSession` | One "play": owns world, input and runtime, and runs the ~60 fps loop (`advance(dt)` is one frame; tests call it directly with `setManualStepping(true)`) (scripts' `onUpdate`, then `physics::step`, then touch events, then the camera). Also keeps the game's windows (`GameWindowState`): `game.window` is the host window (the player's `PlayerWindow`; none in the editor) and `Window.new` windows are owned and closed on stop |
 | `Physics` | Overlap tests on rotated boxes (separating axis) and `query`: for `overlaps`, `overlapping`, `world.query` and `onTouch`. Works on any entity |
 | `PhysicsWorld` | **The only code that talks to Box2D.** Each frame it mirrors entity fields onto Box2D bodies (dynamic = `physics`, kinematic = `anchored`, static = `solid`), steps, and writes position/rotation/velocity/`onGround` back. Also forces, joints and impact events (`onCollide`). Owned by `GameSession`, recreated every play |
 | `LuauRuntime` | Luau VM, the watchdog and the `task` scheduler: every script, `onUpdate` handler and task runs as a coroutine. The bindings themselves live in `api/` |
-| `api/` | **The script API, one file per library**: `Globals` (`print`, `warn`, `require`), `Entity`, `Color`, `World`, `Input`, `Game`, `Camera`, `Task`, `Window`, `Joint`. Shared helpers (pushing entities and colours, reading arguments) are in `ApiCommon.h`. Each file has a `registerX(lua_State*)` that `LuauRuntime`'s constructor calls |
+| `api/` | **The script API, one file per library**: `Globals` (`print`, `warn`, `require`), `Entity`, `Color`, `World`, `Input`, `Game`, `Camera`, `Task`, `Window`, `Joint`, `Enum` (the `Enum` global; add an enum to `enumDefs()` and `EnumId`, then read/write it with `checkEnumItem` / `pushEnumItem`). Shared helpers (pushing entities and colours, reading arguments) are in `ApiCommon.h`. Each file has a `registerX(lua_State*)` that `LuauRuntime`'s constructor calls |
 | `GameView` | Widget that draws a session's world and feeds it input |
 | `EntityPainter` | Draws one entity (box or image, then its text: font family or a project font file loaded once with `QFontDatabase::addApplicationFont`, style, alignment, wrap, and `textScaled`'s fitted size, cached) and the background grid. Shared by `GameView` and the editor's scene view, so scenes look exactly like the game |
 | `LogBus` | Global log signal. Everything that prints goes through here |
@@ -47,6 +50,7 @@ A game must behave **the same** when you press F5 in the editor and when it runs
 | `resources/` | Files compiled into both apps (e.g. tab close icons) |
 | `widgets/OutputView` | Coloured log widget (editor Output panel, demo Ctrl+1). In the editor, `file.luau:12` in a message is a link (`locationClicked`) |
 | `widgets/LiveExplorer` | Live entity tree and editable properties, with a pause button; the selected entity is outlined in the game (`GameSession::highlightedEntity`). Demo Ctrl+2, and docked in Studio while playing |
+| `widgets/CommandBar` | One-line Luau prompt with history. Runs `GameSession::runCommand` → `LuauRuntime::runCommand`: each line runs in its own thread of one shared sandboxed environment (so globals carry over between lines), tried first as `return <line>` so expressions show their value. View → Command Bar in Studio, Ctrl+4 in demos |
 
 ## editor/
 
@@ -54,7 +58,8 @@ A game must behave **the same** when you press F5 in the editor and when it runs
 |---|---|
 | `MainWindow` | Menus, toolbar, docks, project open/close, Play/Build commands |
 | `LandingPage` | Start screen with New/Open and Recent Projects |
-| `NewProjectDialog` | Creates a project from `resources/templates/default/` |
+| `NewProjectDialog` | Template picker + name/location; copies `resources/templates/<id>/` (Basic = `default`, `platformer`, `empty`, and `featuredemo`, which editor.qrc pulls straight from `examples/FeatureDemo`). The list is `templates[]` in the .cpp |
+| `ImageDocument` | The tab images open in: zoom/pan/fit/100%, checkerboard, pixel readout, rotate/flip with undo, saves over the file. SVG and animated GIF are view-only |
 | `ExplorerPanel` | File tree of the project (rename, delete to Recycle Bin, drag to move) |
 | `PropertiesPanel` + `PropertyProviders` | Properties of the selected file, some editable (name, read-only, project settings, main script). **Add per-extension properties in `PropertyProviders.cpp`**. An editable row is `addEditable(name, value, kind, setter)`; a project file is `addPath(name, value, {"png"}, setter)`, which can be typed (with suggestions), picked by clicking the row's target button and then a file in the Explorer, or dropped from the Explorer |
 | `CenterTabs` | Viewport tab plus one tab per open file. Ctrl+Tab / Ctrl+Shift+Tab switch in most-recently-used order through `TabSwitcher` (release Ctrl to pick, Esc cancels); Ctrl+PgUp/PgDn go in tab order |
@@ -65,14 +70,15 @@ A game must behave **the same** when you press F5 in the editor and when it runs
 | `ViewportPanel` | The Viewport tab: a `GameView` and the editor's `GameSession` |
 | `EditorSettings` | User preferences (theme, tabs vs spaces, font size, ...) saved with QSettings. Emits `changed()` |
 | `SettingsDialog` | File > Settings (Ctrl+,) |
-| `script/CodeEditor` | Line numbers, auto-indent, Tab/Shift+Tab, comment toggling, error-line marker, autocomplete popup (kind badges + doc panel), hover tooltips, call tips, diagnostic squiggles, multiple cursors (Alt+Click, Ctrl+Alt+Up/Down, Ctrl+D, Ctrl+Shift+L; `m_extraCursors` next to the main `textCursor()`) |
+| `script/CodeEditor` | Split over three files: `CodeEditor.cpp` (setup, keys, indentation, autocomplete, type checking), `CodeEditorCursors.cpp` (multiple cursors, box selection, line moving), `CodeEditorBrackets.cpp` (auto-close, bracket matching). Line numbers, auto-indent, Tab/Shift+Tab, comment toggling, error-line marker, autocomplete popup (kind badges + doc panel), hover tooltips, call tips, diagnostic squiggles, multiple cursors (Alt+Click, Ctrl+Alt+Up/Down, Ctrl+D, Ctrl+Shift+L; `m_extraCursors` next to the main `textCursor()`), box selection (Shift+Alt+drag/arrows: one cursor per line), Alt+Up/Down line moving, bracket-match highlight, auto-closing pairs (`EditorSettings::autoClose`) |
 | `script/TypeChecker` | Real type checking and linting with **Luau.Analysis** (classic solver). Loads `lumen.d.luau`, follows `require` between project scripts (using unsaved editor text), and returns diagnostics. Mode from `EditorSettings::typeCheckMode`, overridden by `--!strict` etc. in a script |
 | `script/ApiDatabase` | What autocomplete knows about the API. **Parsed at startup from `resources/api/lumen.d.luau`** (the Lumen2D API, also copied into new projects for luau-lsp) and `stdlib.d.luau` (Luau built-ins, editor only) |
 | `script/ScriptAnalyzer` | Pattern-based type inference for one script: `local p = world.spawn()` makes `p` an Entity, plus annotations, `for` loops, local tables and `require`d modules. Also finds the call the cursor is in (call tips) |
 | `script/LuauHighlighter` | Syntax colours |
 | `script/FindBar` | Ctrl+F / Ctrl+H |
 | `script/ScriptDocument` | Editor + find bar + load/save for one file |
-| `build/GameBuilder` | Exports a game folder (see BUILDING_GAMES.md) |
+| `build/GameBuilder` | Exports a game folder (see BUILDING_GAMES.md). Synchronous, with optional progress / cancel callbacks |
+| `build/BuildTask` | Runs `GameBuilder` on a worker thread (`BuildTask`) and shows it in the status bar (`BuildProgressBar`: stage, animated bar, files, %, Cancel; flashes green/red at the end) |
 | `build/BuildDialog` | The Build Game / Build Demo dialog |
 | `Icons` | Line icons in the lucide style, stored as small SVG snippets in `Icons.cpp` and tinted with the theme when drawn. `icons::get("save")`. To add one, paste the inner SVG of any 24x24 stroke icon into the table |
 | `RecentProjects` | Recent list (QSettings) |
@@ -92,14 +98,15 @@ A game must behave **the same** when you press F5 in the editor and when it runs
 | Add a script function | the library's file in `core/api/` (a new library: a new file plus a `registerX` call in `LuauRuntime.cpp` and a line in `core/CMakeLists.txt`), then `editor/resources/api/lumen.d.luau` (types + docs: autocomplete, hover and call tips pick it up automatically), `docs/SCRIPTING_API.md`, and for a new library the builtin list in `editor/script/LuauHighlighter.cpp` |
 | Add a setting | `editor/EditorSettings.*` (field + load/save), `editor/SettingsDialog.cpp` (control), then react to `EditorSettings::changed` |
 | Make a property editable | `editor/PropertyProviders.cpp`: use `addEditable(...)` with a setter lambda |
-| Add an entity property | `core/GameWorld.h`, `core/api/Entity.cpp` + `ApiCommon.cpp` (`setEntityField`), `core/Scene.cpp` (JSON), `EntityPainter.cpp` if visual, `PhysicsWorld.cpp` (`Synced` + `update`) if physics uses it, `LiveExplorer.cpp`, and a row in `SceneDocument::propertyGroups()` |
+| Add an entity property | the field in `core/GameWorld.h` and one line in `core/EntityProperties.cpp` (scripts, scene files, scene editor and Live Explorer all pick it up), then `EntityPainter.cpp` if visual, `PhysicsWorld.cpp` (`Synced` + `update`) if physics uses it, and the docs + `lumen.d.luau`. `tests/test_scene.cpp` checks it saves and loads |
 | Add a scene editor tool | `editor/scene/SceneDocument.cpp` (toolbar) and `SceneView.cpp` (mouse handling) |
 | Add an icon | `editor/Icons.cpp` (the SVG table) |
 | Show more properties for a file type | `editor/PropertyProviders.cpp` (`providers()` map) |
-| Add a menu item | `editor/MainWindow.cpp` (`createActions` + `createMenus`) |
+| Add a menu item | `editor/MainWindow.cpp` (`createFileActions` / `createEditActions` / ... + `createMenus`) |
+| Add a test | a slot in the matching `tests/test_*.cpp` (or a new file + a `lumen_add_test` line in `tests/CMakeLists.txt`); see BUILDING.md |
 | Add a demo debug key | `player/DebugTools.cpp` + `docs/DEMO_BUILDS.md` |
 | Change colours | `core/Theme.cpp` only (UI, code editor, syntax and Output colours for both themes) |
-| Change the new-project template | `editor/resources/templates/default/` + `editor/resources/editor.qrc` |
+| Change or add a new-project template | `editor/resources/templates/<id>/` + `editor/resources/editor.qrc` + the `templates[]` list in `NewProjectDialog.cpp` |
 | Change what gets exported | `editor/build/GameBuilder.cpp` |
 
 ## Conventions

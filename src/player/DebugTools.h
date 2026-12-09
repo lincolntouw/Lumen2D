@@ -5,6 +5,7 @@
 //   Ctrl+1  Output window (print/warn/errors)
 //   Ctrl+2  Live Explorer (entities + live properties)
 //   Ctrl+3  FPS / stats overlay
+//   Ctrl+4  Command Bar (run a line of Luau in the game)
 //   Ctrl+P  pause / resume
 //   Ctrl+R  restart the game
 //
@@ -21,6 +22,7 @@ class GameSession;
 class GameView;
 class OutputView;
 class LiveExplorer;
+class CommandBar;
 
 class DebugTools : public QObject
 {
@@ -33,6 +35,7 @@ private:
     void toggleOutput();
     void toggleLiveExplorer();
     void toggleStats();
+    void toggleCommandBar();
     void togglePause();
     void restart();
     void showHelp();
@@ -42,6 +45,7 @@ private:
     GameView* m_view;
     OutputView* m_output;
     LiveExplorer* m_explorer;
+    CommandBar* m_commandBar;
 };
 
 } // namespace lumen

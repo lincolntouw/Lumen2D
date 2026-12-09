@@ -26,6 +26,9 @@ public:
     // FPS / entity count overlay (demo builds: Ctrl+3).
     void setStatsVisible(bool on) { m_showStats = on; update(); }
     bool statsVisible() const { return m_showStats; }
+    // Collision boxes, velocities and joints (demo Ctrl+3, Studio View menu).
+    void setPhysicsVisible(bool on) { m_showPhysics = on; update(); }
+    bool physicsVisible() const { return m_showPhysics; }
 
     // Small corner label, e.g. "DEMO BUILD".
     void setWatermark(const QString& text) { m_watermark = text; update(); }
@@ -45,6 +48,7 @@ private:
     QPointF toWorld(QPointF screen) const;
     void drawGrid(QPainter& p);
     void drawStats(QPainter& p);
+    void drawPhysics(QPainter& p);
     const QPixmap& pixmap(const QString& relativePath);
 
     GameSession* m_session;
@@ -53,6 +57,7 @@ private:
     QString m_watermark;
     bool m_editorMode = false;
     bool m_showStats = false;
+    bool m_showPhysics = false;
     bool m_panning = false;
     QPointF m_lastMouse;
 };

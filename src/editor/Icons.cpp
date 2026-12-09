@@ -65,6 +65,10 @@ const QHash<QString, const char*>& table()
         // view menu
         {"zoom-in", R"(<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/>)"},
         {"zoom-out", R"(<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/>)"},
+        {"flip-h", R"(<path d="M12 3v18" stroke-dasharray="2 2"/><path d="M8 7L3 12l5 5V7z"/><path d="M16 7l5 5-5 5V7z"/>)"},
+        {"flip-v", R"(<path d="M3 12h18" stroke-dasharray="2 2"/><path d="M7 8l5-5 5 5H7z"/><path d="M7 16l5 5 5-5H7z"/>)"},
+        {"fit", R"(<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>)"},
+        {"actual-size", R"(<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 10v5M7 10h1M15 10v5M14 10h1M11.5 11v.01M11.5 14v.01"/>)"},
         {"eraser", R"(<path d="M7 21L3 17a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8L10 21z"/><path d="M21 21H7M8.5 9.5l6 6"/>)"},
         {"layout", R"(<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>)"},
         {"grid", R"(<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/>)"},
@@ -209,7 +213,7 @@ QIcon forFile(const QFileInfo& info)
     if (info.isDir())
         return folder();
     const QString ext = info.suffix().toLower();
-    if (ext == "luau" || ext == "lua")
+    if (ext == "luau" || ext ==  "lua")
         return script();
     if (ext == "lumen")
         return project();

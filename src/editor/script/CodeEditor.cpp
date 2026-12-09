@@ -1,7 +1,13 @@
+// CodeEditor, part 1: setup, the gutter, keys, indentation, autocomplete and
+// type checking. Multiple cursors / box selection / moving lines are in
+// CodeEditorCursors.cpp, bracket matching and auto-closing in
+// CodeEditorBrackets.cpp.
+
 #include "CodeEditor.h"
 
 #include "ApiDatabase.h"
 #include "EditorSettings.h"
+#include "CodeEditorText.h"
 #include "ScriptAnalyzer.h"
 
 #include "core/Theme.h"
@@ -12,6 +18,7 @@
 #include <QMouseEvent>
 #include <QTextDocument>
 #include <QCompleter>
+#include <QFileInfo>
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QLabel>
@@ -33,6 +40,8 @@ namespace lumen {
 
 namespace {
 
+using namespace codetext;
+
 // The gutter widget; it just asks the editor to paint it.
 class LineNumberArea : public QWidget
 {
@@ -46,47 +55,6 @@ protected:
 private:
     CodeEditor* m_editor;
 };
-
-QString leadingWhitespace(const QString& s)
-{
-    int i = 0;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t'))
-        ++i;
-    return s.left(i);
-}
-
-// Lines after which the next line should be indented one level deeper.
-bool opensBlock(QString line)
-{
-    const int comment = int(line.indexOf("--"));
-    if (comment >= 0)
-        line = line.left(comment);
-    line = line.trimmed();
-    static const QRegularExpression re(
-        R"((\bthen|\bdo|\belse|\brepeat|[{(\[])$|\bfunction\b[^)]*\)$)");
-    return re.match(line).hasMatch();
-}
-
-// Rough check whether the cursor is inside a comment or string on this line,
-// where autocomplete would just get in the way.
-bool inCommentOrString(const QString& lineBeforeCursor)
-{
-    QChar quote;
-    for (int i = 0; i < lineBeforeCursor.size(); ++i) {
-        const QChar c = lineBeforeCursor[i];
-        if (!quote.isNull()) {
-            if (c == '\\') ++i;
-            else if (c == quote) quote = QChar();
-        } else if (c == '"' || c == '\'' || c == '`') {
-            quote = c;
-        } else if (c == '-' && lineBeforeCursor.mid(i, 2) == "--") {
-            return true;
-        }
-    }
-    return !quote.isNull();
-}
-
-bool isIdentChar(QChar c) { return c.isLetterOrNumber() || c == '_'; }
 
 // ---- suggestion list ----
 
@@ -362,6 +330,8 @@ void CodeEditor::highlightCurrentLine()
         selections << err;
     }
 
+    selections += bracketMatch();
+
     const theme::Colors& tc = theme::colors();
     for (int i = 0; i < m_diagnosticRanges.size() && i < m_diagnostics.size(); ++i) {
         QTextEdit::ExtraSelection squiggle;
@@ -378,30 +348,19 @@ void CodeEditor::highlightCurrentLine()
 
 void CodeEditor::keyPressEvent(QKeyEvent* e)
 {
-    const Qt::KeyboardModifiers mods = e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier);
-    if (e->key() == Qt::Key_D && mods == Qt::ControlModifier) {
-        selectNextOccurrence(false);
+    // A modifier on its own (Shift, Ctrl, Alt, ...) changes nothing: keep the
+    // extra cursors and any box selection that the next Shift+Alt+arrow extends.
+    switch (e->key()) {
+    case Qt::Key_Shift: case Qt::Key_Control: case Qt::Key_Alt: case Qt::Key_AltGr:
+    case Qt::Key_Meta: case Qt::Key_Super_L: case Qt::Key_Super_R:
+    case Qt::Key_CapsLock: case Qt::Key_NumLock: case Qt::Key_ScrollLock:
+        QPlainTextEdit::keyPressEvent(e);
         return;
+    default:
+        break;
     }
-    if (e->key() == Qt::Key_L && mods == (Qt::ControlModifier | Qt::ShiftModifier)) {
-        selectNextOccurrence(true);
+    if (handleCursorKeys(e))
         return;
-    }
-    if ((e->key() == Qt::Key_Up || e->key() == Qt::Key_Down) && mods == (Qt::ControlModifier | Qt::AltModifier)) {
-        addCursorVertically(e->key() == Qt::Key_Up ? -1 : 1);
-        return;
-    }
-    if (!m_extraCursors.isEmpty()) {
-        m_completer->popup()->hide();   // suggestions are for one cursor
-        m_callTip->hide();
-        if (e->key() == Qt::Key_Escape) {
-            clearExtraCursors();
-            return;
-        }
-        if (handleMultiCursorKey(e))
-            return;
-        clearExtraCursors();   // anything else (undo, Page Up, ...) works on the main cursor
-    }
 
     // While the suggestion list is open, these keys belong to it.
     if (m_completer->popup()->isVisible()) {
@@ -426,6 +385,9 @@ void CodeEditor::keyPressEvent(QKeyEvent* e)
         m_callTip->hide();
         return;
     }
+
+    if (handleAutoClose(e))
+        return;
 
     const EditorSettings& s = EditorSettings::instance();
     const bool multiLineSelection = textCursor().hasSelection()
@@ -456,6 +418,13 @@ void CodeEditor::keyPressEvent(QKeyEvent* e)
 
     QPlainTextEdit::keyPressEvent(e);
 
+    afterTyping(e);
+}
+
+// After a key went into the text: the call tip and the suggestion list.
+void CodeEditor::afterTyping(QKeyEvent* e)
+{
+    const EditorSettings& s = EditorSettings::instance();
     const QString typedText = e->text();
     if (typedText == "(" || typedText == "," || typedText == ")")
         updateCallTip();
@@ -506,8 +475,21 @@ void CodeEditor::insertNewlineWithIndent()
     QTextCursor c = textCursor();
     const QString lineBeforeCursor = c.block().text().left(c.positionInBlock());
     QString indent = leadingWhitespace(lineBeforeCursor);
-    if (opensBlock(lineBeforeCursor))
+    if (m_luau && opensBlock(lineBeforeCursor))
         indent += EditorSettings::instance().indentUnit();
+    // Enter between a pair like {|} puts the closer on its own line below.
+    const QChar prev = c.position() > 0 ? document()->characterAt(c.position() - 1) : QChar();
+    const QChar next = document()->characterAt(c.position());
+    if (!c.hasSelection() && ((prev == '{' && next == '}') || (prev == '(' && next == ')') || (prev == '[' && next == ']'))) {
+        c.beginEditBlock();
+        c.insertText("\n" + indent);
+        const int middle = c.position();
+        c.insertText("\n" + leadingWhitespace(lineBeforeCursor));
+        c.endEditBlock();
+        c.setPosition(middle);
+        setTextCursor(c);
+        return;
+    }
     c.insertText("\n" + indent);
     setTextCursor(c);
 }
@@ -540,6 +522,8 @@ void CodeEditor::indentSelection(bool unindent)
 
 void CodeEditor::toggleComment()
 {
+    if (!m_luau)
+        return;   // "--" means nothing in other file types
     QTextCursor c = textCursor();
     QTextBlock first = document()->findBlock(c.selectionStart());
     QTextBlock last = document()->findBlock(c.selectionEnd());
@@ -601,18 +585,35 @@ void CodeEditor::markErrorLine(int line)
 
 CodeEditor::~CodeEditor()
 {
-    if (!m_filePath.isEmpty())
+    if (!m_filePath.isEmpty() && m_luau)
         TypeChecker::instance().clearOverride(m_filePath);   // other scripts see the saved file again
+}
+
+bool CodeEditor::isLuauPath(const QString& path)
+{
+    if (path.isEmpty())
+        return true;   // untitled
+    const QString name = QFileInfo(path).fileName().toLower();
+    if (name.endsWith(".d.luau"))
+        return false;   // type definitions: declaration syntax, not a script to check
+    return name.endsWith(".luau") || name.endsWith(".lua");
 }
 
 void CodeEditor::setFilePath(const QString& path)
 {
     if (path == m_filePath)
         return;
-    if (!m_filePath.isEmpty())
+    if (!m_filePath.isEmpty() && m_luau)
         TypeChecker::instance().clearOverride(m_filePath);
     m_filePath = path;
-    m_checkTimer->start(0);
+    m_luau = isLuauPath(path);
+    clearExtraCursors();
+    m_boxActive = m_boxSelecting = false;
+    if (!m_luau) {
+        m_completer->popup()->hide();
+        m_callTip->hide();
+    }
+    m_checkTimer->start(0);   // checks, or clears the squiggles of a file that's no longer Luau
 }
 
 const ScriptAnalyzer& CodeEditor::analyzer()
@@ -642,6 +643,10 @@ void CodeEditor::showCompletions()
 void CodeEditor::updateCompletions(bool forced)
 {
     QAbstractItemView* popup = m_completer->popup();
+    if (!m_luau) {
+        popup->hide();
+        return;
+    }
     const QTextCursor cursor = textCursor();
     const QString lineBefore = cursor.block().text().left(cursor.positionInBlock());
     if (inCommentOrString(lineBefore)) {
@@ -756,7 +761,7 @@ void CodeEditor::updateCallTip()
 {
     const QTextCursor cursor = textCursor();
     const QString lineBefore = cursor.block().text().left(cursor.positionInBlock());
-    if (cursor.hasSelection() || inCommentOrString(lineBefore)) {
+    if (!m_luau || cursor.hasSelection() || inCommentOrString(lineBefore)) {
         m_callTip->hide();
         return;
     }
@@ -778,6 +783,10 @@ void CodeEditor::updateCallTip()
 
 bool CodeEditor::viewportEvent(QEvent* e)
 {
+    if (e->type() == QEvent::ToolTip && !m_luau) {
+        QToolTip::hideText();
+        return true;
+    }
     if (e->type() == QEvent::ToolTip) {
         auto* help = static_cast<QHelpEvent*>(e);
         QTextCursor c = cursorForPosition(help->pos());
@@ -834,6 +843,12 @@ void CodeEditor::insertCompletion(const QString& completion)
 
 void CodeEditor::runTypeCheck()
 {
+    if (!m_luau) {
+        m_diagnostics.clear();
+        m_diagnosticRanges.clear();
+        highlightCurrentLine();
+        return;
+    }
     const QString path = m_filePath.isEmpty() ? QStringLiteral("untitled.luau") : m_filePath;
     m_diagnostics = TypeChecker::instance().check(path, toPlainText());
 
@@ -881,294 +896,4 @@ QString CodeEditor::diagnosticsAt(const QTextCursor& c) const
     return parts.join("<br>");
 }
 
-// ------------------------------------------------------- multiple cursors
-
-namespace {
-
-bool sameCursor(const QTextCursor& a, const QTextCursor& b)
-{
-    return a.position() == b.position() && a.anchor() == b.anchor();
-}
-
-} // namespace
-
-bool CodeEditor::event(QEvent* e)
-{
-    // Take these keys before any menu shortcut does.
-    if (e->type() == QEvent::ShortcutOverride) {
-        auto* k = static_cast<QKeyEvent*>(e);
-        const Qt::KeyboardModifiers mods = k->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier);
-        const bool claim =
-            (k->key() == Qt::Key_D && mods == Qt::ControlModifier)
-            || (k->key() == Qt::Key_L && mods == (Qt::ControlModifier | Qt::ShiftModifier))
-            || ((k->key() == Qt::Key_Up || k->key() == Qt::Key_Down) && mods == (Qt::ControlModifier | Qt::AltModifier))
-            || (!m_extraCursors.isEmpty()
-                && (k->key() == Qt::Key_Escape || k->matches(QKeySequence::Copy)
-                    || k->matches(QKeySequence::Cut) || k->matches(QKeySequence::Paste)));
-        if (claim) {
-            e->accept();
-            return true;
-        }
-    }
-    return QPlainTextEdit::event(e);
-}
-
-void CodeEditor::mousePressEvent(QMouseEvent* e)
-{
-    if (e->button() == Qt::LeftButton && (e->modifiers() & Qt::AltModifier)) {
-        // Alt+Click: add a cursor here, or remove the one that's already here.
-        const QTextCursor clicked = cursorForPosition(e->position().toPoint());
-        QList<QTextCursor> cursors{textCursor()};
-        cursors += m_extraCursors;
-        for (int i = 0; i < cursors.size(); ++i) {
-            if (cursors[i].position() == clicked.position()) {
-                if (cursors.size() > 1) {
-                    cursors.removeAt(i);
-                    if (i == 0)
-                        cursors.move(cursors.size() - 1, 0);   // newest extra becomes the main one
-                    setCursors(cursors);
-                }
-                return;
-            }
-        }
-        cursors.prepend(clicked);
-        setCursors(cursors);
-        return;
-    }
-    if (e->button() == Qt::LeftButton)
-        clearExtraCursors();
-    QPlainTextEdit::mousePressEvent(e);
-}
-
-void CodeEditor::paintEvent(QPaintEvent* e)
-{
-    QPlainTextEdit::paintEvent(e);
-    if (m_extraCursors.isEmpty())
-        return;
-    // Extra carets (QPlainTextEdit only draws the main one).
-    QPainter p(viewport());
-    const QColor caret = theme::colors().editorText;
-    const int width = qMax(1, cursorWidth());
-    for (const QTextCursor& c : m_extraCursors) {
-        const QRect r = cursorRect(c);
-        if (r.intersects(e->rect()))
-            p.fillRect(QRect(r.left(), r.top(), width, r.height()), caret);
-    }
-}
-
-void CodeEditor::setCursors(QList<QTextCursor> cursors)
-{
-    if (cursors.isEmpty())
-        return;
-    // Drop duplicates (cursors that ran into each other).
-    for (int i = 0; i < cursors.size(); ++i)
-        for (int j = cursors.size() - 1; j > i; --j)
-            if (sameCursor(cursors[i], cursors[j]) || cursors[i].position() == cursors[j].position())
-                cursors.removeAt(j);
-
-    m_extraCursors = cursors.mid(1);
-    setTextCursor(cursors.first());
-    ensureCursorVisible();
-    highlightCurrentLine();
-    viewport()->update();
-}
-
-void CodeEditor::clearExtraCursors()
-{
-    if (m_extraCursors.isEmpty())
-        return;
-    m_extraCursors.clear();
-    highlightCurrentLine();
-    viewport()->update();
-}
-
-void CodeEditor::addCursorVertically(int direction)
-{
-    QList<QTextCursor> cursors{textCursor()};
-    cursors += m_extraCursors;
-    // Start from the cursor furthest in that direction.
-    QTextCursor edge = cursors.first();
-    for (const QTextCursor& c : cursors)
-        if ((direction < 0 && c.blockNumber() < edge.blockNumber())
-            || (direction > 0 && c.blockNumber() > edge.blockNumber()))
-            edge = c;
-    const QTextBlock target = direction < 0 ? edge.block().previous() : edge.block().next();
-    if (!target.isValid())
-        return;
-    QTextCursor added(document());
-    added.setPosition(target.position() + qMin(edge.positionInBlock(), target.length() - 1));
-    cursors.prepend(added);   // the new one is the main cursor, so the view follows it
-    setCursors(cursors);
-}
-
-void CodeEditor::selectNextOccurrence(bool all)
-{
-    QTextCursor main = textCursor();
-    if (!main.hasSelection()) {
-        main.select(QTextCursor::WordUnderCursor);
-        if (!main.hasSelection())
-            return;
-        if (!all) {   // first Ctrl+D just selects the word
-            QList<QTextCursor> cursors{main};
-            cursors += m_extraCursors;
-            setCursors(cursors);
-            return;
-        }
-    }
-    const QString needle = main.selectedText();
-    if (needle.contains(QChar::ParagraphSeparator))
-        return;   // one line at a time
-    static const QRegularExpression word(R"(^\w+$)");
-    const QTextDocument::FindFlags flags = QTextDocument::FindCaseSensitively
-        | (word.match(needle).hasMatch() ? QTextDocument::FindWholeWords : QTextDocument::FindFlags());
-
-    if (all) {
-        QList<QTextCursor> cursors{main};
-        for (QTextCursor c = document()->find(needle, 0, flags); !c.isNull(); c = document()->find(needle, c, flags))
-            if (c.selectionStart() != main.selectionStart())
-                cursors << c;
-        setCursors(cursors);
-        return;
-    }
-
-    QList<QTextCursor> cursors{main};
-    cursors += m_extraCursors;
-    int from = 0;
-    for (const QTextCursor& c : cursors)
-        from = qMax(from, c.selectionEnd());
-    auto alreadySelected = [&](const QTextCursor& f) {
-        for (const QTextCursor& c : cursors)
-            if (c.selectionStart() == f.selectionStart())
-                return true;
-        return false;
-    };
-    QTextCursor found = document()->find(needle, from, flags);
-    if (found.isNull() || alreadySelected(found))
-        found = document()->find(needle, 0, flags);   // wrap around
-    while (!found.isNull() && alreadySelected(found))
-        found = document()->find(needle, found, flags);
-    if (found.isNull())
-        return;   // every match is selected
-    cursors.prepend(found);
-    setCursors(cursors);
-}
-
-bool CodeEditor::handleMultiCursorKey(QKeyEvent* e)
-{
-    QList<QTextCursor> cursors{textCursor()};
-    cursors += m_extraCursors;
-    const bool shift = e->modifiers() & Qt::ShiftModifier;
-    const bool ctrl = e->modifiers() & Qt::ControlModifier;
-    const QTextCursor::MoveMode mode = shift ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor;
-
-    // ---- movement
-    QTextCursor::MoveOperation op = QTextCursor::NoMove;
-    switch (e->key()) {
-    case Qt::Key_Left:  op = ctrl ? QTextCursor::WordLeft : QTextCursor::Left; break;
-    case Qt::Key_Right: op = ctrl ? QTextCursor::WordRight : QTextCursor::Right; break;
-    case Qt::Key_Up:    op = ctrl ? QTextCursor::NoMove : QTextCursor::Up; break;
-    case Qt::Key_Down:  op = ctrl ? QTextCursor::NoMove : QTextCursor::Down; break;
-    case Qt::Key_Home:  op = ctrl ? QTextCursor::NoMove : QTextCursor::StartOfLine; break;
-    case Qt::Key_End:   op = ctrl ? QTextCursor::NoMove : QTextCursor::EndOfLine; break;
-    default: break;
-    }
-    if (op != QTextCursor::NoMove) {
-        for (QTextCursor& c : cursors) {
-            if (c.hasSelection() && !shift && (op == QTextCursor::Left || op == QTextCursor::Right)) {
-                c.setPosition(op == QTextCursor::Left ? c.selectionStart() : c.selectionEnd());   // collapse
-                continue;
-            }
-            c.movePosition(op, mode);
-        }
-        setCursors(cursors);
-        return true;
-    }
-
-    // ---- clipboard
-    if (e->matches(QKeySequence::Copy) || e->matches(QKeySequence::Cut)) {
-        QList<QTextCursor> sorted = cursors;
-        std::sort(sorted.begin(), sorted.end(), [](const QTextCursor& a, const QTextCursor& b) {
-            return a.selectionStart() < b.selectionStart();
-        });
-        QStringList parts;
-        for (const QTextCursor& c : sorted)
-            if (c.hasSelection())
-                parts << c.selectedText().replace(QChar::ParagraphSeparator, '\n');
-        if (!parts.isEmpty())
-            QGuiApplication::clipboard()->setText(parts.join('\n'));
-        if (e->matches(QKeySequence::Cut)) {
-            QTextCursor block(document());
-            block.beginEditBlock();
-            for (QTextCursor& c : cursors)
-                c.removeSelectedText();
-            block.endEditBlock();
-            setCursors(cursors);
-        }
-        return true;
-    }
-
-    // ---- editing
-    QStringList pasteLines;
-    QString text;
-    enum { None, Insert, Paste, Backspace, Delete, Newline } action = None;
-    if (e->matches(QKeySequence::Paste)) {
-        action = Paste;
-        text = QGuiApplication::clipboard()->text();
-        pasteLines = text.split('\n');
-    } else if (e->key() == Qt::Key_Backspace) {
-        action = Backspace;
-    } else if (e->key() == Qt::Key_Delete) {
-        action = Delete;
-    } else if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && !ctrl) {
-        action = Newline;
-    } else if (e->key() == Qt::Key_Tab && !ctrl) {
-        action = Insert;
-        text = EditorSettings::instance().indentUnit();
-    } else if (!ctrl && !e->text().isEmpty() && e->text().at(0).isPrint()) {
-        action = Insert;
-        text = e->text();
-    }
-    if (action == None)
-        return false;
-
-    // Paste one clipboard line per cursor when the counts match (after a multi-cursor copy).
-    QList<int> order;
-    for (int i = 0; i < cursors.size(); ++i)
-        order << i;
-    std::sort(order.begin(), order.end(), [&](int a, int b) { return cursors[a].selectionStart() < cursors[b].selectionStart(); });
-    const bool distribute = action == Paste && pasteLines.size() == cursors.size() && cursors.size() > 1;
-
-    QTextCursor block(document());
-    block.beginEditBlock();   // one undo step for all cursors
-    for (int n = 0; n < order.size(); ++n) {
-        QTextCursor& c = cursors[order[n]];
-        switch (action) {
-        case Insert:
-            c.insertText(text);
-            break;
-        case Paste:
-            c.insertText(distribute ? pasteLines[n] : text);
-            break;
-        case Backspace:
-            if (!c.hasSelection())
-                c.movePosition(ctrl ? QTextCursor::PreviousWord : QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor);
-            c.removeSelectedText();
-            break;
-        case Delete:
-            if (!c.hasSelection())
-                c.movePosition(ctrl ? QTextCursor::NextWord : QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-            c.removeSelectedText();
-            break;
-        case Newline:
-            c.removeSelectedText();
-            c.insertText("\n" + leadingWhitespace(c.block().text()));
-            break;
-        case None:
-            break;
-        }
-    }
-    block.endEditBlock();
-    setCursors(cursors);
-    return true;
-}
 } // namespace lumen

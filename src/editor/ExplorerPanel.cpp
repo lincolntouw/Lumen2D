@@ -8,6 +8,7 @@
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFileSystemModel>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -65,6 +66,9 @@ protected:
 
         const QString rel = path.mid(m_root.length() + 1);
         if (!rel.contains('/') && isHiddenTopLevel(rel))
+            return false;
+        // types/ with Studio's lumen.d.luau is only for VS Code (like .vscode/).
+        if (rel.compare("types", Qt::CaseInsensitive) == 0 && QFileInfo::exists(path + "/lumen.d.luau"))
             return false;
         return QSortFilterProxyModel::filterAcceptsRow(row, parent);
     }
