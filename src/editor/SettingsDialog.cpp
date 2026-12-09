@@ -26,6 +26,7 @@ SettingsDialog::SettingsDialog(QWidget* parent)
     , m_lintWarnings(new QCheckBox("Show lint warnings (unused variables, unreachable code, ...)"))
     , m_saveBeforePlay(new QCheckBox("Save all scripts before Play"))
     , m_clearOutput(new QCheckBox("Clear Output when Play starts"))
+    , m_showLiveExplorer(new QCheckBox("Show Live Explorer when playing"))
 {
     setWindowTitle("Settings");
     setMinimumWidth(420);
@@ -62,6 +63,7 @@ SettingsDialog::SettingsDialog(QWidget* parent)
     auto* playForm = new QFormLayout(play);
     playForm->addRow(m_saveBeforePlay);
     playForm->addRow(m_clearOutput);
+    playForm->addRow(m_showLiveExplorer);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel
                                          | QDialogButtonBox::Apply | QDialogButtonBox::RestoreDefaults);
@@ -98,6 +100,7 @@ void SettingsDialog::loadFromSettings()
     m_lintWarnings->setChecked(s.showLintWarnings);
     m_saveBeforePlay->setChecked(s.saveBeforePlay);
     m_clearOutput->setChecked(s.clearOutputOnPlay);
+    m_showLiveExplorer->setChecked(s.showLiveExplorerOnPlay);
 }
 
 void SettingsDialog::applyToSettings()
@@ -113,6 +116,7 @@ void SettingsDialog::applyToSettings()
     s.showLintWarnings = m_lintWarnings->isChecked();
     s.saveBeforePlay = m_saveBeforePlay->isChecked();
     s.clearOutputOnPlay = m_clearOutput->isChecked();
+    s.showLiveExplorerOnPlay = m_showLiveExplorer->isChecked();
     s.save();
 }
 

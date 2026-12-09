@@ -29,6 +29,7 @@ private:
     QCheckBox* m_lintWarnings;
     QCheckBox* m_saveBeforePlay;
     QCheckBox* m_clearOutput;
+    QCheckBox* m_showLiveExplorer;
 };
 
 } // namespace lumen
