@@ -55,9 +55,19 @@ Luau's `const` works too: `const SPEED = 200` can't be reassigned.
 
 | Function | Description |
 |---|---|
-| `print(...)` | Writes to Output (white) |
-| `warn(...)` | Writes to Output (orange) |
+| `print(...)` | Writes to Output (white). Tables are shown with their contents (see below) |
+| `warn(...)` | Writes to Output (orange). Same formatting as `print` |
 | `require(path)` | Runs a module once and returns its result. `path` is relative to the project folder and the extension is optional: `require("scripts/utils")` |
+
+`print` shows tables with their contents instead of `table: 0x...`. Keys are sorted, long or
+nested tables are split over several lines, and a table that contains itself prints `<cycle>`.
+Up to 4 levels and 50 entries are shown per table:
+
+```lua
+print({x = 1, y = 2})               --> {x = 1, y = 2}
+print({"sword", "shield"}, 3)       --> {"sword", "shield"}	3
+print({hp = 10, pos = {x = 5}})     --> {hp = 10, pos = {x = 5}}
+```
 
 ## `world`: entities and camera
 
@@ -384,7 +394,37 @@ end
 | `game.onUpdate(fn)` | Calls `fn(dt)` every frame. `dt` is the seconds since the last frame (at most 0.1) |
 | `game.time() -> number` | Seconds since the game started (stops while paused) |
 | `game.screenSize() -> w, h` | Size of the game view in pixels |
+| `game.save(key, value)` | Saves `value` under `key`, kept between plays. `game.save(key, nil)` removes it |
+| `game.load(key, default?) -> any` | The value saved under `key`, or `default` (nil if not given) |
 | `game.window` | The game's own window, a `Window` (below) |
+
+### Save data
+
+`game.save` and `game.load` keep values between plays: high scores, unlocked levels,
+settings. They are stored as JSON in one file per game, named after the project:
+
+- Windows: `%LOCALAPPDATA%\Lumen2D\saves\<project name>.json`
+- Linux: `~/.local/share/Lumen2D/saves/<project name>.json`
+
+The editor and the exported game use the same file, so delete it to start fresh. You can
+save `nil`, booleans, numbers, strings, `Color`s, and tables of these (lists, or tables with
+string keys), nested. Entities, functions, tables that contain themselves, `nan` and `inf`
+give an error that says where the problem is.
+
+```lua
+local best = game.load("highScore", 0)
+if score > best then
+    game.save("highScore", score)
+end
+
+game.save("settings", {volume = 0.8, skin = Color.fromHex("#33cc99"), levels = {1, 2, 3}})
+local settings = game.load("settings", {})
+print(settings.skin)                --> Color(#33cc99)
+```
+
+Every `game.save` writes the file straight away, so save when something changes, not
+every frame. If the file is damaged, `game.load` returns defaults, a warning is shown, and
+a copy is kept next to it as `<project name>.json.damaged`.
 
 ## `Window`
 

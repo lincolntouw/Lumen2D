@@ -402,6 +402,10 @@ declare game: {
     time: () -> number,
     --- Size of the game view in pixels.
     screenSize: () -> (number, number),
+    --- Saves value under key, kept between plays (JSON file per game). Saves nil, booleans, numbers, strings, Colors and tables of these. game.save(key, nil) removes it.
+    save: (key: string, value: any) -> (),
+    --- The value saved with game.save under key, or default (nil if not given).
+    load: (key: string, default: any?) -> any,
     --- The game's own window: title, size, fullscreen, ... (changes apply in the exported game).
     window: Window,
 }
