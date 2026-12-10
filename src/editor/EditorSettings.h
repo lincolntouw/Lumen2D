@@ -41,6 +41,7 @@ public:
     // Play
     bool saveBeforePlay = true;
     bool clearOutputOnPlay = false;
+    bool showLiveExplorerOnPlay = true;  // open the Live Explorer dock when Play starts
 
     void load();
     void save();                     // also emits changed()

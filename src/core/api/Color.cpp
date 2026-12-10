@@ -188,6 +188,11 @@ QColor checkColor(lua_State* L, int idx)
     return c;
 }
 
+bool isColor(lua_State* L, int idx)
+{
+    return toColorData(L, idx) != nullptr;
+}
+
 void registerColor(lua_State* L)
 {
     luaL_newmetatable(L, ColorMeta);

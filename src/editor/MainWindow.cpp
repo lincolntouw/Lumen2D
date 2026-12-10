@@ -155,11 +155,14 @@ void MainWindow::createDocks()
     m_outputDock = makeDock("Output", "OutputDock", outputPanel);
 
     // Live Explorer: the running game's entities, editable. Opens on Play, in
-    // front of the Explorer, and closes on Stop.
+    // front of the Explorer (unless turned off in Settings), and closes on Stop.
+    // While playing it can still be opened from the View menu.
     m_liveDock = makeDock("Live Explorer", "LiveExplorerDock", new LiveExplorer(m_viewport->session()));
     m_liveDock->hide();
     connect(m_viewport, &ViewportPanel::playStateChanged, this, [this](bool playing) {
         if (playing) {
+            if (!EditorSettings::instance().showLiveExplorerOnPlay)
+                return;
             // A layout saved before this dock existed leaves it squeezed in a
             // corner: put it in front of the Explorer, as a tab.
             if (!m_liveDock->isFloating() && tabifiedDockWidgets(m_liveDock).isEmpty())
@@ -209,7 +212,7 @@ void MainWindow::resetLayout()
     addDockWidget(Qt::BottomDockWidgetArea, m_outputDock);
     removeDockWidget(m_liveDock);
     tabifyDockWidget(m_explorerDock, m_liveDock);
-    m_liveDock->setVisible(m_viewport->isPlaying());
+    m_liveDock->setVisible(m_viewport->isPlaying() && EditorSettings::instance().showLiveExplorerOnPlay);
     const bool commandBarOn = m_commandDock->isVisible();
     m_commandDock->setFloating(false);
     removeDockWidget(m_commandDock);

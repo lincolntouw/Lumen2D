@@ -26,6 +26,7 @@ void EditorSettings::load()
     showLintWarnings = q.value("showLintWarnings", showLintWarnings).toBool();
     saveBeforePlay = q.value("saveBeforePlay", saveBeforePlay).toBool();
     clearOutputOnPlay = q.value("clearOutputOnPlay", clearOutputOnPlay).toBool();
+    showLiveExplorerOnPlay = q.value("showLiveExplorerOnPlay", showLiveExplorerOnPlay).toBool();
     q.endGroup();
 }
 
@@ -45,6 +46,7 @@ void EditorSettings::save()
     q.setValue("showLintWarnings", showLintWarnings);
     q.setValue("saveBeforePlay", saveBeforePlay);
     q.setValue("clearOutputOnPlay", clearOutputOnPlay);
+    q.setValue("showLiveExplorerOnPlay", showLiveExplorerOnPlay);
     q.endGroup();
     emit changed();
 }
@@ -63,6 +65,7 @@ void EditorSettings::restoreDefaults()
     showLintWarnings = true;
     saveBeforePlay = true;
     clearOutputOnPlay = false;
+    showLiveExplorerOnPlay = true;
 }
 
 } // namespace lumen

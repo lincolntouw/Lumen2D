@@ -36,6 +36,9 @@ void pushString(lua_State* L, const QString& s);
 QString toQString(lua_State* L, int idx);
 QString checkQString(lua_State* L, int idx);
 QString joinArgs(lua_State* L);   // all arguments, tab-separated (like print)
+// Readable text for any value: tables print as {x = 1, y = 2} (sorted keys,
+// nested and long tables indented), everything else as tostring() would.
+QString formatValue(lua_State* L, int idx);
 
 // Reads an optional number field from the table at `idx` (which may be nil).
 double optField(lua_State* L, int idx, const char* key, double fallback);
@@ -54,6 +57,8 @@ void setEntityField(lua_State* L, Entity& e, const char* key, int valueIdx);
 void pushColor(lua_State* L, const QColor& c);
 // A Color value or a colour string ("#ff8800", "red") at `idx`; errors otherwise.
 QColor checkColor(lua_State* L, int idx);
+// True if the value at `idx` is a Color (no error otherwise).
+bool isColor(lua_State* L, int idx);
 
 // ---- Enum (Enum.cpp) ----
 enum class EnumId { XAlignment, YAlignment, Shape, Widget };   // same order as enumDefs() in Enum.cpp
