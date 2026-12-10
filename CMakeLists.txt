@@ -19,7 +19,7 @@ endif()
 set(LUMEN_BIN_DIR "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${LUMEN_BIN_DIR}")
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg Multimedia)
 
 include(cmake/Luau.cmake)
 include(cmake/Box2D.cmake)

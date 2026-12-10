@@ -201,21 +201,16 @@ int windowFocus(lua_State* L)
     return 0;
 }
 
-int windowOnClose(lua_State* L)
+// window.closed / window.resized (fired by LuauRuntime::windowEvent).
+int windowSignal(lua_State* L, int idx, SignalEvent event)
 {
-    checkWindow(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    runtime(L)->addWindowCallback(checkWindowId(L, 1), lua_ref(L, 2), LuauRuntime::WindowEvent::Close);
-    return 0;
+    checkWindow(L, idx);
+    return runtime(L)->signalFor(SignalOwner::Window, checkWindowId(L, idx), event);
 }
 
-int windowOnResize(lua_State* L)
-{
-    checkWindow(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    runtime(L)->addWindowCallback(checkWindowId(L, 1), lua_ref(L, 2), LuauRuntime::WindowEvent::Resize);
-    return 0;
-}
+// The older window:onClose(fn) / onResize(fn) style -> Connection.
+int windowOnClose(lua_State* L) { return connectSignal(L, windowSignal(L, 1, SignalEvent::Closed), 2); }
+int windowOnResize(lua_State* L) { return connectSignal(L, windowSignal(L, 1, SignalEvent::Resized), 2); }
 
 // window:add(kind, props?) -> Widget (api/Widget.cpp)
 int windowAdd(lua_State* L)
@@ -241,6 +236,9 @@ int windowIndex(lua_State* L)
             lua_pushcfunction(L, m->func, m->name);
             return 1;
         }
+
+    if (is("closed"))  { pushSignal(L, windowSignal(L, 1, SignalEvent::Closed)); return 1; }
+    if (is("resized")) { pushSignal(L, windowSignal(L, 1, SignalEvent::Resized)); return 1; }
 
     const GameWindowState& w = checkWindow(L, 1);
     const QWidget* widget = w.widget;

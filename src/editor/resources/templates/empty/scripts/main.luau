@@ -3,6 +3,10 @@
 
 print("Hello from Lumen2D!")
 
-game.onUpdate(function(dt)
+game.updated:connect(function(dt)
     -- runs every frame; dt is the time since the last frame, in seconds
+end)
+
+input.keyPressed:connect(function(key)
+    -- runs when a key is pressed: key is its name ("Space", "A", "Left", ...)
 end)

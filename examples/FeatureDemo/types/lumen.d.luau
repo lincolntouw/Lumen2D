@@ -30,6 +30,16 @@ type EntityProps = {
     color: (string | Color)?,
     --- Image path relative to the project, e.g. "assets/hero.png".
     image: string?,
+    --- Spritesheet: the image is a grid of sheetColumns x sheetRows frames, numbered 1, 2, ... left to right, then top to bottom. Default 1 (the whole image).
+    sheetColumns: number?,
+    --- Spritesheet rows. Default 1.
+    sheetRows: number?,
+    --- The spritesheet frame shown (1 = top-left). Default 1. entity:playAnimation changes it for you.
+    frame: number?,
+    --- Mirror the image left-right (a character facing the other way). Default false.
+    flipX: boolean?,
+    --- Mirror the image upside down. Default false.
+    flipY: boolean?,
     --- Label drawn in the box.
     text: string?,
     --- "" = default font, a font name ("Georgia") or a font file in the project ("assets/pixel.ttf").
@@ -94,8 +104,20 @@ type EntityProps = {
     points: { { number } }?,
     --- Solid only from above: things jump up through it and land on it (turns with rotation). Default false.
     oneWay: boolean?,
+    --- Slows a moving physics body down by itself (top-down games: rubbing on the floor). 0 = never slows. Default 0.
+    drag: number?,
+    --- Hitbox: the part of the box that collides, as fractions of it (0, 0 = top-left). A tree's trunk: hitboxX = 0.4, hitboxY = 0.85, hitboxW = 0.2, hitboxH = 0.15. Default: the whole box.
+    hitboxX: number?,
+    --- Hitbox top, as a fraction of the box's height. Default 0.
+    hitboxY: number?,
+    --- Hitbox width, as a fraction of the box's width. Default 1.
+    hitboxW: number?,
+    --- Hitbox height, as a fraction of the box's height. Default 1.
+    hitboxH: number?,
     --- Detects (onTouch, world.query) but never blocks anything: triggers, pickups, zones. Default false.
     sensor: boolean?,
+    --- Found by world.query, entity:overlapping, onTouch and raycasts. false for things only there to look at (ground tiles, decoration). Default true.
+    canQuery: boolean?,
     --- The player can select and copy the text with the mouse. Default false.
     textSelectable: boolean?,
 }
@@ -350,6 +372,184 @@ type FollowOptions = {
     offsetY: number?,
 }
 
+--- What signal:connect returns. Call :disconnect() to stop the function being called.
+declare extern type Connection with
+    --- true until disconnected (or the signal's entity, window or widget is gone) (read-only).
+    connected: boolean
+    --- Stops the function being called. Calling it again does nothing.
+    function disconnect(self): ()
+end
+
+--- An event you connect functions to, like Roblox's RBXScriptSignal. Make your own with Signal.new().
+declare extern type Signal with
+    --- Calls callback with the values it fires with, every time. Returns a Connection.
+    function connect(self, callback: (...any) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (...any) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): ...any
+    --- Signal.new() signals only: calls every connected function with these values.
+    function fire(self, ...: any): ()
+    --- Signal.new() signals only: disconnects everything.
+    function disconnectAll(self): ()
+end
+
+--- A signal that fires with no values (window.closed, button.clicked, sound.ended).
+declare extern type EventSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: () -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: () -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): ()
+end
+
+--- game.updated: fires every frame with dt, the seconds since the last frame.
+declare extern type UpdateSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (dt: number) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (dt: number) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): number
+end
+
+--- Fires with the other entity (entity.touched, touchEnded, sensorEntered, sensorExited).
+declare extern type EntitySignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (other: Entity) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (other: Entity) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): Entity
+end
+
+--- entity.collided: fires with the other entity and where / how hard it hit.
+declare extern type CollisionSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (other: Entity, info: CollisionInfo) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (other: Entity, info: CollisionInfo) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): (Entity, CollisionInfo)
+end
+
+--- input.keyPressed / keyReleased: fires with the key's name ("A", "Space", "Left", "Shift", "Escape", "F1", ...).
+declare extern type KeySignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (key: string) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (key: string) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): string
+end
+
+--- input.mousePressed / mouseReleased: fires with "Left", "Right" or "Middle" and the mouse position in world coordinates.
+declare extern type MouseButtonSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (button: string, x: number, y: number) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (button: string, x: number, y: number) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): (string, number, number)
+end
+
+--- input.mouseMoved: fires (at most once a frame) with the mouse position in world coordinates.
+declare extern type MouseMoveSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (x: number, y: number) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (x: number, y: number) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): (number, number)
+end
+
+--- input.wheelScrolled: fires with how far the wheel turned, in notches (+ = up / away from you).
+declare extern type WheelSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (delta: number) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (delta: number) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): number
+end
+
+--- window.resized: fires with the new inner width and height.
+declare extern type ResizeSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (width: number, height: number) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (width: number, height: number) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): (number, number)
+end
+
+--- TextBox submitted: fires with the text when Enter is pressed.
+declare extern type TextSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (text: string) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (text: string) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): string
+end
+
+--- widget.changed: fires when the player changes it, with TextBox (text), CheckBox (checked), Slider (value), Dropdown / List (index, text).
+declare extern type ChangedSignal with
+    --- Calls callback every time it fires. Returns a Connection: call :disconnect() on it to stop.
+    function connect(self, callback: (...any) -> ()): Connection
+    --- Like connect, but only for the next time it fires.
+    function once(self, callback: (...any) -> ()): Connection
+    --- Pauses this script until it fires, and returns what it fired with.
+    function wait(self): ...any
+end
+
+--- A sound loaded from a .wav, .ogg, .mp3 or .flac file: Sound.new(path, options) or Sound.play(path, options).
+declare extern type Sound with
+    --- 0 (silent) .. 1 (as recorded) .. 10.
+    volume: number
+    --- Playback speed, which also changes the pitch: 0.5 = half speed and an octave down, 2 = double. Default 1.
+    speed: number
+    --- -1 (left) .. 0 (both sides, the default) .. 1 (right).
+    pan: number
+    --- Starts again at the end instead of stopping (and never fires ended).
+    looped: boolean
+    --- Where it's playing, in seconds. Set it to jump.
+    timePosition: number
+    --- How long it is, in seconds (read-only).
+    length: number
+    --- true while it plays (not while paused) (read-only).
+    playing: boolean
+    --- true while paused (read-only).
+    paused: boolean
+    --- The path it was loaded from (read-only).
+    file: string
+    --- Fires when it reaches the end (not for looped sounds, or stop()).
+    ended: EventSignal
+    --- Plays it from the start (again, if it was already playing).
+    function play(self): ()
+    --- Stops it and goes back to the start.
+    function stop(self): ()
+    --- Pauses it where it is.
+    function pause(self): ()
+    --- Carries on after pause (or from timePosition after stop).
+    function resume(self): ()
+end
+
+--- Options for Sound.new / Sound.play. All optional.
+type SoundOptions = {
+    --- 0 (silent) .. 1 (as recorded, the default) .. 10.
+    volume: number?,
+    --- Playback speed and pitch: 0.5 = an octave down, 2 = an octave up. Default 1.
+    speed: number?,
+    --- -1 (left) .. 1 (right). Default 0.
+    pan: number?,
+    --- Start again at the end. Default false.
+    looped: boolean?,
+    --- Start this many seconds in.
+    timePosition: number?,
+}
+
 --- An immutable colour. Make one with Color.fromRGB / fromHSV / fromHex / new.
 declare extern type Color with
     --- Red, 0..1.
@@ -419,6 +619,39 @@ declare extern type WidgetEnum extends Enum with
     List: EnumItem
 end
 
+--- Options for entity:playAnimation.
+type AnimationOptions = {
+    --- The frame numbers to play, in order (1 = the sheet's top-left frame).
+    frames: { number }?,
+    --- Or a range: from = 5, to = 8 plays 5, 6, 7, 8.
+    from: number?,
+    to: number?,
+    --- Frames per second. Default 10.
+    fps: number?,
+    --- Start again after the last frame. Default true; false stops on the last frame.
+    loop: boolean?,
+}
+
+--- What entity:move did.
+type MoveResult = {
+    --- How far it actually moved.
+    x: number,
+    y: number,
+    --- Something blocked part of the move.
+    hit: boolean,
+    --- Blocked from below: standing on a floor (y grows downwards).
+    onFloor: boolean,
+    --- Blocked from above: bumped its head.
+    onCeiling: boolean,
+    --- Blocked from the side.
+    onWall: boolean,
+    --- The direction the blocking surface faces (unit length), 0, 0 if nothing.
+    normalX: number,
+    normalY: number,
+    --- What it ran into.
+    other: Entity?,
+}
+
 --- Something in the game world: a coloured box, an image or a label.
 declare extern type Entity with
     --- Name used by world.find.
@@ -437,6 +670,16 @@ declare extern type Entity with
     color: string
     --- Image path relative to the project. Drawn instead of the colour.
     image: string
+    --- Spritesheet columns: the image is a grid of sheetColumns x sheetRows frames.
+    sheetColumns: number
+    --- Spritesheet rows.
+    sheetRows: number
+    --- The spritesheet frame shown: 1 = top-left, counting left to right, then down.
+    frame: number
+    --- Mirror the image left-right.
+    flipX: boolean
+    --- Mirror the image upside down.
+    flipY: boolean
     --- Label drawn in the box.
     text: string
     --- "" = default font, a font name ("Georgia") or a font file in the project ("assets/pixel.ttf"). Missing fonts fall back to the default.
@@ -493,8 +736,20 @@ declare extern type Entity with
     points: { { number } }
     --- Solid only from above (one-way platform): bodies jump up through it and land on top.
     oneWay: boolean
+    --- Slows a moving physics body down by itself, like rubbing on the floor in a top-down game. 0 = never.
+    drag: number
+    --- Hitbox left, as a fraction of the box (0..1): the hitbox is the part that collides (physics, onTouch, overlaps, raycasts, move).
+    hitboxX: number
+    --- Hitbox top, as a fraction of the box's height.
+    hitboxY: number
+    --- Hitbox width, as a fraction of the box's width (1 = all of it).
+    hitboxW: number
+    --- Hitbox height, as a fraction of the box's height (1 = all of it).
+    hitboxH: number
     --- Detects overlaps (onTouch, world.query) but never blocks or pushes anything.
     sensor: boolean
+    --- Found by world.query, entity:overlapping, onTouch and raycasts. Turn it off for purely visual things: queries skip them.
+    canQuery: boolean
     --- The player can drag to select its text, double-click a word, and Ctrl+C to copy.
     textSelectable: boolean
     --- true while this physics body stands on something solid (read-only).
@@ -523,16 +778,26 @@ declare extern type Entity with
     function overlaps(self, other: Entity): boolean
     --- Every entity overlapping this one, topmost first.
     function overlapping(self): { Entity }
-    --- Calls callback(other) when another entity starts touching or overlapping this one.
-    function onTouch(self, callback: (other: Entity) -> ()): ()
-    --- Calls callback(other) when an entity stops touching this one (not when it was destroyed).
-    function onTouchEnd(self, callback: (other: Entity) -> ()): ()
-    --- Calls callback(other, info) when a physics collision hits this entity, with the impact speed and direction. Light touches are skipped (use onTouch for those).
-    function onCollide(self, callback: (other: Entity, info: CollisionInfo) -> ()): ()
-    --- Sensors only: calls callback(other) when a body (a solid, physics or anchored entity) starts overlapping it. Box2D reports it, so it's much cheaper than onTouch: use it for pickups, checkpoints and trigger zones.
-    function onSensorEnter(self, callback: (other: Entity) -> ()): ()
-    --- Sensors only: calls callback(other) when a body stops overlapping it (not when it was destroyed).
-    function onSensorExit(self, callback: (other: Entity) -> ()): ()
+    --- Fires with the other entity when it starts touching or overlapping this one: entity.touched:connect(function(other) ... end).
+    touched: EntitySignal
+    --- Fires with the other entity when it stops touching this one (not when it was destroyed).
+    touchEnded: EntitySignal
+    --- Fires with (other, info) when a physics collision hits this entity, with the impact speed and direction. Light touches are skipped (use touched for those).
+    collided: CollisionSignal
+    --- Sensors only: fires with the body (a solid, physics or anchored entity) that starts overlapping it. Box2D reports it, so it's much cheaper than touched: use it for pickups, checkpoints and trigger zones.
+    sensorEntered: EntitySignal
+    --- Sensors only: fires with the body that stops overlapping it (not when it was destroyed).
+    sensorExited: EntitySignal
+    --- Older style of entity.touched:connect(callback).
+    function onTouch(self, callback: (other: Entity) -> ()): Connection
+    --- Older style of entity.touchEnded:connect(callback).
+    function onTouchEnd(self, callback: (other: Entity) -> ()): Connection
+    --- Older style of entity.collided:connect(callback).
+    function onCollide(self, callback: (other: Entity, info: CollisionInfo) -> ()): Connection
+    --- Older style of entity.sensorEntered:connect(callback).
+    function onSensorEnter(self, callback: (other: Entity) -> ()): Connection
+    --- Older style of entity.sensorExited:connect(callback).
+    function onSensorExit(self, callback: (other: Entity) -> ()): Connection
     --- Adds a tag (does nothing if it already has it).
     function addTag(self, tag: string): ()
     --- Removes a tag (does nothing if it doesn't have it).
@@ -547,6 +812,14 @@ declare extern type Entity with
     function applyImpulse(self, ix: number, iy: number, x: number?, y: number?): ()
     --- Twists a physics body for this frame (clockwise if positive). Needs big numbers: it grows with mass and size squared. Setting angularVelocity is often easier.
     function applyTorque(self, torque: number): ()
+    --- Kinematic character movement: moves it by dx, dy pixels, sliding along solid things instead of going into them (walls, floors, trunks, one-way platforms from above). Needs no physics: it's a capsule fitted to the hitbox. Call it once per frame with the whole move.
+    function move(self, dx: number, dy: number): MoveResult
+    --- Plays spritesheet frames: { frames = { 1, 2, 3, 4 } } or { from = 1, to = 4 }, fps (10), loop (true). Calling it again with the same frames keeps it going, so you can call it every frame.
+    function playAnimation(self, options: AnimationOptions): ()
+    --- Stops the animation on its current frame, or shows `frame`.
+    function stopAnimation(self, frame: number?): ()
+    --- true while an animation plays (a non-looping one stops on its last frame).
+    function isAnimationPlaying(self): boolean
 end
 
 --- A connection between two entities made with Joint.hinge / rope / spring / weld (or one link of Joint.chain). The Live Explorer lists them under Joints.
@@ -561,6 +834,8 @@ declare extern type Joint with
     motorSpeed: number
     --- Rope: the longest it gets. Spring: its relaxed length.
     length: number
+    --- The name given in the scene editor ("" if none). Set it to find the joint with Joint.find.
+    name: string
     --- Removes the joint; the entities stay.
     function destroy(self): ()
 end
@@ -605,10 +880,14 @@ declare extern type Window with
     function center(self): ()
     --- Brings the window to the front.
     function focus(self): ()
-    --- Calls callback() when the window is closed.
-    function onClose(self, callback: () -> ()): ()
-    --- Calls callback(width, height) when the window is resized.
-    function onResize(self, callback: (width: number, height: number) -> ()): ()
+    --- Fires when the window is closed.
+    closed: EventSignal
+    --- Fires with (width, height) when the window is resized.
+    resized: ResizeSignal
+    --- Older style of window.closed:connect(callback).
+    function onClose(self, callback: () -> ()): Connection
+    --- Older style of window.resized:connect(callback).
+    function onResize(self, callback: (width: number, height: number) -> ()): Connection
     --- Adds a Qt widget: window:add(Enum.Widget.Button, { text = "OK", x = 10, y = 10 }) or window:add("Slider", {...}). On game.window it sits on top of the game.
     function add(self, kind: EnumItem | string, props: WidgetProps?): Widget
 end
@@ -645,12 +924,18 @@ declare extern type Widget with
     selectedText: string
     fontSize: number
     tooltip: string
-    --- Button: calls callback() when clicked.
-    function onClick(self, callback: () -> ()): ()
-    --- Calls callback(value) when the player changes it: TextBox (text), CheckBox (checked), Slider (value), Dropdown / List (index, text). Not called when a script sets it.
-    function onChanged(self, callback: (...any) -> ()): ()
-    --- TextBox: calls callback(text) when Enter is pressed.
-    function onSubmit(self, callback: (text: string) -> ()): ()
+    --- Button: fires when it's clicked.
+    clicked: EventSignal
+    --- Fires when the player changes it: TextBox (text), CheckBox (checked), Slider (value), Dropdown / List (index, text). Not when a script sets it.
+    changed: ChangedSignal
+    --- TextBox: fires with the text when Enter is pressed.
+    submitted: TextSignal
+    --- Older style of button.clicked:connect(callback).
+    function onClick(self, callback: () -> ()): Connection
+    --- Older style of widget.changed:connect(callback).
+    function onChanged(self, callback: (...any) -> ()): Connection
+    --- Older style of textBox.submitted:connect(callback).
+    function onSubmit(self, callback: (text: string) -> ()): Connection
     --- Gives it the keyboard.
     function focus(self): ()
     --- Removes it.
@@ -669,8 +954,8 @@ declare world: {
     destroy: (entity: Entity) -> (),
     --- Removes all entities and resets the camera and zoom.
     clear: () -> (),
-    --- Spawns every entity of a .scene file made in the editor. Returns them.
-    loadScene: (path: string) -> { Entity },
+    --- Spawns every entity of a .scene file made in the editor and makes its joints. Returns both.
+    loadScene: (path: string) -> ({ Entity }, { Joint }),
     --- Moves the camera: (x, y) is the world point at the top-left of the screen. Stops camera.follow.
     setCamera: (x: number, y: number) -> (),
     --- The camera position.
@@ -693,6 +978,10 @@ declare world: {
     setFallenHeight: (y: number?) -> (),
     --- The current fallen-destroy height, or nil when it's off.
     getFallenHeight: () -> number?,
+    --- Top-down / 2.5D drawing: entities with the same z are drawn by their bottom edge, lower ones in front (walk behind trees). Starts at the project's "Y-sort" setting.
+    setYSort: (on: boolean) -> (),
+    --- Whether Y-sort is on.
+    getYSort: () -> boolean,
     --- Every entity with this tag, in spawn order.
     findTagged: (tag: string) -> { Entity },
     --- The first entity with this tag, or nil.
@@ -705,8 +994,30 @@ declare world: {
 declare input: {
     --- true while the key is held. Names: "A".."Z", "0".."9", "Space", "Left", "Right", "Up", "Down", "Shift", "Ctrl", "Return", "Escape", "F1".."F12".
     isKeyDown: (key: string) -> boolean,
-    --- true while the left mouse button is held.
-    isMouseDown: () -> boolean,
+    --- true if the key went down since the last frame (once per press). For game.updated handlers.
+    wasKeyPressed: (key: string) -> boolean,
+    --- true if the key was let go since the last frame.
+    wasKeyReleased: (key: string) -> boolean,
+    --- true while the mouse button is held: "Left" (the default), "Right" or "Middle".
+    isMouseDown: (button: string?) -> boolean,
+    --- true if the mouse button went down since the last frame.
+    wasMousePressed: (button: string?) -> boolean,
+    --- true if the mouse button was let go since the last frame.
+    wasMouseReleased: (button: string?) -> boolean,
+    --- How far the mouse wheel turned since the last frame, in notches (+ = up / away from you).
+    wheelDelta: () -> number,
+    --- Fires with the key's name when a key goes down (once per press, no repeats).
+    keyPressed: KeySignal,
+    --- Fires with the key's name when a key is let go.
+    keyReleased: KeySignal,
+    --- Fires with (button, x, y) when a mouse button goes down: "Left", "Right" or "Middle", world coordinates.
+    mousePressed: MouseButtonSignal,
+    --- Fires with (button, x, y) when a mouse button is let go.
+    mouseReleased: MouseButtonSignal,
+    --- Fires with (x, y) in world coordinates when the mouse moves (at most once a frame).
+    mouseMoved: MouseMoveSignal,
+    --- Fires with the notches turned when the mouse wheel moves (+ = up / away from you).
+    wheelScrolled: WheelSignal,
     --- Mouse position in world coordinates.
     mousePosition: () -> (number, number),
     --- Mouse position in window pixels: compare with screenSpace entities (HUD buttons).
@@ -715,10 +1026,18 @@ declare input: {
 
 --- The game loop and screen.
 declare game: {
-    --- Calls callback(dt) every frame. dt is the seconds since the last frame (at most 0.1).
-    onUpdate: (callback: (dt: number) -> ()) -> (),
+    --- Fires every frame with dt, the seconds since the last frame (at most 0.1): game.updated:connect(function(dt) ... end).
+    updated: UpdateSignal,
+    --- Older style of game.updated:connect(callback).
+    onUpdate: (callback: (dt: number) -> ()) -> Connection,
     --- Seconds since the game started (stops while paused).
     time: () -> number,
+    --- Frames per second to aim for: 30, 60 (the default), 120, 144... nil or 0 = the monitor's refresh rate. Physics always steps at 60 Hz, so it behaves the same at any frame rate. Starts at the project's "Frame rate" setting.
+    setFrameRate: (fps: number?) -> (),
+    --- The frame rate the game aims for (the monitor's when set to that).
+    getFrameRate: () -> number,
+    --- Frames per second actually reached (smoothed).
+    fps: () -> number,
     --- Size of the game view in pixels.
     screenSize: () -> (number, number),
     --- Saves value under key, kept between plays (JSON file per game). Saves nil, booleans, numbers, strings, Colors and tables of these. game.save(key, nil) removes it.
@@ -739,6 +1058,8 @@ declare Joint: {
     spring: (a: Entity, b: Entity?, options: SpringOptions?) -> Joint,
     --- Glues them together as they are now. Without b, fixes it in place.
     weld: (a: Entity, b: Entity?, options: WeldOptions?) -> Joint,
+    --- A working joint with this name, or nil: joints placed in the scene editor have the name given there.
+    find: (name: string) -> Joint?,
     --- A swinging chain of hinged links from a to b (or to the fixed point bx, by): chandeliers, bridges, flails. Destroying links breaks it. Options: links, thickness, color, mass.
     chain: (a: Entity, b: Entity?, options: ChainOptions?) -> Chain,
 }
@@ -792,6 +1113,31 @@ declare task: {
 }
 
 --- Colour constructors.
+--- A seeded random number generator (Random.new). The same seed gives the same numbers on every computer, every run: generate levels, loot and maps from a seed.
+declare extern type Random with
+    --- The seed it started with (a string seed shows as the number it hashes to). Read-only.
+    seed: number
+    --- A whole number from min to max, both included: rng:integer(1, 6) rolls a die.
+    function integer(self, min: number, max: number): number
+    --- A number from min (included) to max (not included); 0 to 1 with no arguments.
+    function number(self, min: number?, max: number?): number
+    --- true with probability p (0 to 1): rng:chance(0.25) is true a quarter of the time.
+    function chance(self, p: number): boolean
+    --- One element of the list, or nil if it's empty.
+    function pick(self, list: { any }): any
+    --- Shuffles the list in place and returns it.
+    function shuffle(self, list: { any }): { any }
+    --- A random direction: x, y with length 1.
+    function unitVector(self): (number, number)
+    --- A copy that carries on with the same sequence from here.
+    function clone(self): Random
+end
+
+declare Random: {
+    --- A random number generator. Same seed (a number or a string like "level-3"): same numbers. No seed: a random one.
+    new: (seed: (number | string)?) -> Random,
+}
+
 declare Color: {
     --- A colour from red, green, blue (and alpha) between 0 and 1.
     new: (r: number, g: number, b: number, a: number?) -> Color,
@@ -801,6 +1147,50 @@ declare Color: {
     fromHSV: (h: number, s: number, v: number, a: number?) -> Color,
     --- A colour from "#rgb", "#rrggbb", "#aarrggbb" or a name like "red".
     fromHex: (hex: string) -> Color,
+}
+
+--- Your own events: local scored = Signal.new(); scored:connect(fn); scored:fire(10).
+declare Signal: {
+    --- A new signal: connect functions to it, fire it with any values.
+    new: () -> Signal,
+}
+
+--- Sound effects and music from .wav, .ogg, .mp3 and .flac files (paths relative to the project folder).
+declare Sound: {
+    --- Loads a sound without playing it. Options: volume, speed, pan, looped, timePosition.
+    new: (path: string, options: SoundOptions?) -> Sound,
+    --- Plays a sound right away (fire and forget) and returns it.
+    play: (path: string, options: SoundOptions?) -> Sound,
+    --- Volume for every sound, 0 .. 1 (the default) .. 10.
+    setMasterVolume: (volume: number) -> (),
+    --- The volume for every sound.
+    getMasterVolume: () -> number,
+}
+
+--- Files in the project folder. Paths are relative to it ("data/level1.txt"); anything outside it is an error.
+declare fs: {
+    --- The file's contents as a string.
+    readFile: (path: string) -> string,
+    --- The file's contents as a buffer (for binary data: buffer.readu8, readu32, ...).
+    readBuffer: (path: string) -> buffer,
+    --- Replaces the file with contents (a string or a buffer), making its folders if needed.
+    writeFile: (path: string, contents: string | buffer) -> (),
+    --- Adds contents to the end of the file (makes it if needed).
+    appendFile: (path: string, contents: string | buffer) -> (),
+    --- true if a file or folder is there.
+    exists: (path: string) -> boolean,
+    --- true if it's a file.
+    isFile: (path: string) -> boolean,
+    --- true if it's a folder ("" is the project folder).
+    isDir: (path: string) -> boolean,
+    --- Names of the files and folders in a folder (the project folder if left out), sorted.
+    readDir: (path: string?) -> { string },
+    --- Makes a folder and any missing parents.
+    makeDir: (path: string) -> (),
+    --- Deletes a file (nothing happens if it isn't there).
+    removeFile: (path: string) -> (),
+    --- Deletes an empty folder (never its contents).
+    removeDir: (path: string) -> (),
 }
 
 --- Named choices for properties like entity.textXAlign.

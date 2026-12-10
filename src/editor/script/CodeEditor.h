@@ -15,18 +15,24 @@
 //     ( [ { " ' ` close themselves (EditorSettings::autoClose)
 //   - type errors and lint warnings as squiggles (TypeChecker), shown in
 //     the hover tooltip; checked ~0.5 s after you stop typing
+//   - colours (CodeEditorColors.cpp): a swatch after every line that makes a
+//     colour (click to pick), a "Pick colour" chip inside Color.new( etc.,
+//     Ctrl+Shift+C to pick the colour at the cursor
 // What it knows comes from ApiDatabase (resources/api/*.d.luau) and
 // ScriptAnalyzer (types inferred from the script). Follows EditorSettings.
 // Syntax colours are added separately by a QSyntaxHighlighter.
 
 #include "TypeChecker.h"
 
+#include <QColor>
 #include <QPlainTextEdit>
 #include <QTextCursor>
 
 #include <memory>
+#include <vector>
 
 class QCompleter;
+class QToolButton;
 class QLabel;
 class QStandardItemModel;
 class QTimer;
@@ -56,6 +62,22 @@ public:
     void paintLineNumbers(QPaintEvent* event);
     int cursorCount() const { return 1 + int(m_extraCursors.size()); }
 
+    // A colour written in the code: Color.new(...), Color.fromRGB(...),
+    // Color.fromHSV(...), Color.fromHex("...") or a "#rrggbb" string.
+    struct ColorSpan
+    {
+        QString form;            // "new", "fromRGB", "fromHSV", "fromHex" or "hex"
+        int start = 0, end = 0;  // the whole call / string, as columns in the line
+        int argsStart = 0, argsEnd = 0;   // between the brackets (inside the quotes for "hex")
+        bool closed = false;     // false while the call is still being typed
+        bool parsed = false;     // the arguments are plain numbers / a valid hex
+        QColor color;
+    };
+    static QList<ColorSpan> colorsInLine(const QString& line);
+    static QString colorText(const ColorSpan& span, const QColor& color);   // the code for it, same form
+    bool replaceColorAtCursor(const QColor& color);   // what picking does (false: no colour there)
+    QToolButton* colorChip() const { return m_colorChip; }
+
 public slots:
     void toggleComment();
     void goToLine(int line);   // 1-based
@@ -63,6 +85,7 @@ public slots:
     void showCompletions();    // Ctrl+Space
     void applySettings();      // re-read EditorSettings + theme colours
     void runTypeCheck();       // normally called by a timer after edits
+    void pickColor();          // Ctrl+Shift+C: the colour dialog for the colour at the cursor
 
 protected:
     void resizeEvent(QResizeEvent* e) override;
@@ -112,11 +135,25 @@ private:
     // Settings > "Always list the allowed keys": after { , or Enter inside a
     // typed table, opens the key list with nothing typed yet.
     void maybeShowTableKeys();
+    bool cursorAtTableKey();
     void insertCompletion(const QString& completion);
     void showDocFor(const QModelIndex& index);
     void updateCallTip();
     QString wordBeforeCursor() const;     // the identifier being typed
     QString diagnosticsAt(const QTextCursor& c) const;   // tooltip text, or empty
+
+    // colours (CodeEditorColors.cpp)
+    void setupColorPicking();
+    void updateColorChip();
+    void paintColorSwatches(QPaintEvent* e);
+    bool swatchClicked(const QPoint& viewportPos);
+    bool overSwatch(const QPoint& viewportPos) const;
+    bool colorSpanAtCursor(ColorSpan* out) const;
+    void pickColorFor(int blockNumber, const ColorSpan& span);
+    void replaceColorSpan(int blockNumber, const ColorSpan& span, const QColor& color);
+    struct Swatch { QRect rect; int block; ColorSpan span; };
+    std::vector<Swatch> m_swatches;       // painted this frame, for clicks
+    QToolButton* m_colorChip = nullptr;
 
     QWidget* m_lineNumbers;
     QCompleter* m_completer;

@@ -1,5 +1,7 @@
 #include "core/Project.h"
 
+#include <algorithm>
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -47,6 +49,10 @@ bool Project::loadFromFolder(const QString& dir, Project* out, QString* error)
     p.antialiasing = o.value("antialiasing").toBool(true);
     p.destroyFallen = o.value("destroyFallen").toBool(false);
     p.fallenHeight = o.value("fallenHeight").toDouble(p.fallenHeight);
+    p.ySort = o.value("ySort").toBool(false);
+    p.frameRate = std::clamp(o.value("frameRate").toInt(60), 0, 1000);
+    if (p.frameRate > 0 && p.frameRate < 10)
+        p.frameRate = 10;
 
     *out = p;
     return true;
@@ -74,6 +80,10 @@ bool Project::save(QString* error) const
         o["destroyFallen"] = true;
     if (destroyFallen || fallenHeight != Project().fallenHeight)
         o["fallenHeight"] = fallenHeight;
+    if (ySort)
+        o["ySort"] = true;
+    if (frameRate != 60)
+        o["frameRate"] = frameRate;
 
     QSaveFile file(projectFilePath());
     if (!file.open(QIODevice::WriteOnly)) {

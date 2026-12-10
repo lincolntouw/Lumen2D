@@ -7,14 +7,21 @@
 | Windows | 10 / 11 x64 | |
 | Visual Studio | 2022 or 2026 | Install the **Desktop development with C++** workload |
 | CMake | 3.28+ | |
-| Qt | 6.5+ (tested with 6.8.3) | The `msvc2022_64` build |
+| Qt | 6.5+ (tested with 6.8.3) | The `msvc2022_64` build, with the **Qt Multimedia** add-on (sound) |
 | Git | any | CMake uses it to download Luau and Box2D |
 
 ### Installing Qt without an account
 
 ```powershell
 python -m pip install aqtinstall
-python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --outputdir C:\Qt
+python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -m qtmultimedia --outputdir C:\Qt
+```
+
+Already have Qt without Multimedia? Add just the module (about 38 MB, with the FFmpeg plugin
+that plays `.ogg` / `.mp3`):
+
+```powershell
+python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -m qtmultimedia --noarchives --outputdir C:\Qt
 ```
 
 If Qt is somewhere else, change `CMAKE_PREFIX_PATH` in `CMakePresets.json`, or create a

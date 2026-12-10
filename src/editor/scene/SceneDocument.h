@@ -15,6 +15,12 @@
 //   Ctrl+R / Ctrl+Shift+R      rotate 90 degrees clockwise / anticlockwise
 //   Ctrl+A                     select everything
 //
+// Joints: select one or two entities, then Joint (toolbar) or Add Joint
+// (right-click) makes a hinge / rope / spring / weld between them (or to the
+// world). They're listed under "Joints" in the tree; select one there or by
+// its marker in the canvas to edit it in the Properties panel or drag its
+// handles. Joint.find("Name") gets it in scripts.
+//
 // Scenes are spawned in the game with world.loadScene("scenes/level.scene"),
 // or automatically via "scene" in project.lumen.
 
@@ -77,6 +83,9 @@ public slots:
     void groupSelected();
     void ungroupSelected();
     void rotateSelected(double degrees);
+    void addJoint(PhysicsWorld::JointKind kind);   // between the selected entities (one: to the world)
+    void selectJoint(int id);                      // 0 = none
+    int selectedJoint() const { return m_selectedJoint; }
 
 signals:
     void selectionChanged();
@@ -103,7 +112,9 @@ private:
     Scene m_scene;
     SceneView* m_view;
     QTreeWidget* m_tree;
-    std::vector<std::vector<Entity>> m_undo, m_redo;
+    std::vector<Scene> m_undo, m_redo;
+    int m_selectedJoint = 0;          // a joint selected in the tree / canvas (then no entities are)
+    QList<PropertyGroup> jointPropertyGroups();
     int m_revision = 0, m_savedRevision = 0;
     bool m_updatingTree = false;
     int m_pasteCount = 0;             // pastes since the last copy: each one lands a bit further along
@@ -114,6 +125,7 @@ private:
     QAction* m_groupAct;
     QAction* m_ungroupAct;
     QAction* m_rotateAct;
+    QAction* m_jointAct = nullptr;
 };
 
 } // namespace lumen

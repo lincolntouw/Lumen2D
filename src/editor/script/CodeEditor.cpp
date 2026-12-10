@@ -26,6 +26,7 @@
 #include <QPainter>
 #include <QRegularExpression>
 #include <QSet>
+#include <QToolButton>
 #include <QScreen>
 #include <QScrollBar>
 #include <QStandardItemModel>
@@ -204,6 +205,12 @@ CodeEditor::CodeEditor(QWidget* parent)
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, &CodeEditor::highlightCurrentLine);
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
         if (m_callTip->isVisible()) updateCallTip();
+        // The list of table keys goes away as soon as the cursor isn't on a
+        // key of that table any more (arrow keys, a click, typing "=" or "}").
+        if (m_completingTableKey && m_completer->popup()->isVisible() && !cursorAtTableKey()) {
+            m_completer->popup()->hide();
+            m_docPopup->hide();
+        }
     });
     connect(document(), &QTextDocument::contentsChange, this, [this](int, int removed, int added) {
         if (m_errorBlock >= 0 && (removed || added))
@@ -213,6 +220,7 @@ CodeEditor::CodeEditor(QWidget* parent)
         if (!m_extraCursors.isEmpty()) viewport()->update();   // extra carets move with the text
     });
     connect(&EditorSettings::instance(), &EditorSettings::changed, this, &CodeEditor::applySettings);
+    setupColorPicking();
 
     applySettings();
 }
@@ -374,6 +382,14 @@ void CodeEditor::keyPressEvent(QKeyEvent* e)
         showCompletions();
         return;
     }
+    if (e->key() == Qt::Key_C && e->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        pickColor();
+        return;
+    }
+    if (e->key() == Qt::Key_Escape && m_colorChip->isVisible()) {
+        m_colorChip->hide();
+        return;
+    }
     if (e->key() == Qt::Key_Escape && m_callTip->isVisible()) {
         m_callTip->hide();
         return;
@@ -433,10 +449,16 @@ void CodeEditor::afterTyping(QKeyEvent* e)
     const bool typedWordChar = !typed.isEmpty() && (isIdentChar(typed.back()) || typed.back() == '.' || typed.back() == ':');
     if (typedWordChar && !(e->modifiers() & Qt::ControlModifier))
         updateCompletions(false);
-    else if (typed == "{" || typed == "," || typed == " ") {
+    else if (typed == "{" || typed == ",") {
         m_completer->popup()->hide();
         maybeShowTableKeys();
     }
+    else if (typed == " " && m_completingTableKey && m_completer->popup()->isVisible()
+             && wordBeforeCursor().isEmpty()) {
+        updateCompletions(true);   // "{ |": still the same new key, keep the list where it is
+    }
+    else if (typed == " ")
+        m_completer->popup()->hide();   // never reopens a list you closed
     else if (e->key() == Qt::Key_Backspace && m_completer->popup()->isVisible())
         updateCompletions(false);
     else if (!typed.isEmpty())
@@ -466,6 +488,8 @@ void CodeEditor::focusInEvent(QFocusEvent* e)
 void CodeEditor::focusOutEvent(QFocusEvent* e)
 {
     m_callTip->hide();
+    if (!m_colorChip->underMouse())
+        m_colorChip->hide();
     QPlainTextEdit::focusOutEvent(e);
 }
 
@@ -675,6 +699,19 @@ QSet<QString> keysAlreadyInTable(const QString& before)
 }
 
 } // namespace
+
+// True if the cursor is on a key (or the start of one) in a typed table:
+// `world.spawn({ na|` but not `{ name = |` or outside the braces.
+bool CodeEditor::cursorAtTableKey()
+{
+    const QTextCursor cursor = textCursor();
+    const QString lineBefore = cursor.block().text().left(cursor.positionInBlock());
+    if (inCommentOrString(lineBefore))
+        return false;
+    const QString prefix = wordBeforeCursor();
+    const ScriptAnalyzer::Call call = analyzer().callAt(toPlainText().left(cursor.position() - int(prefix.size())));
+    return call.valid && call.atTableKey;
+}
 
 void CodeEditor::maybeShowTableKeys()
 {

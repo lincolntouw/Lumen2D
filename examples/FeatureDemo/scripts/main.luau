@@ -7,8 +7,11 @@
 --               mass (the heavy crate), friction (the ice block), anchored (the lift),
 --               bounciness (ball, bounce pad), rotation (crates tumble)
 --   joints      a hinged seesaw and a wrecking ball on a rope (Joint.hinge / rope)
---   forces      E pushes everything nearby away (applyImpulse), onCollide thuds
---   collisions  onTouch (coi2908.2 ns, goal), overlaps (spinning hazard), world.query (clicks)
+--   forces      E pushes everything nearby away (applyImpulse), collided thuds
+--   collisions  touched (coins, goal), overlaps (spinning hazard), world.query (clicks)
+--   signals     entity.touched / collided, input.keyPressed / mousePressed,
+--               game.updated, window.closed / resized (:connect, :once)
+--   sound       Sound.new / Sound.play: coins and bounces
 --   camera      follow with smoothing, bounds, zoom, shake, screen <-> world
 --   task        wait, spawn, delay, defer, cancel
 --   Color       fromHex, fromRGB, fromHSV, lerp, toHex
@@ -34,7 +37,7 @@ const TITLE = "Lumen2D Feature Demo"
 
 world.setGravity(0, 1400)
 game.window.title = TITLE
-game.window:onResize(function(w, h)
+game.window.resized:connect(function(w, h)
     print(string.format("Game window is now %.0fx%.0f", w, h))
 end)
 
@@ -58,8 +61,11 @@ end
 
 -- Coins (coins.luau) --------------------------------------------------------
 
+local coinSound = Sound.new("assets/coin.wav", { volume = 0.6 })
+
 total = Coins.setup(player, function()
     score += 1
+    coinSound:play()
     camera.shake(4, 0.15)
     Windows.setCoins(score)
     game.window.title = string.format("%s - %d/%d coins", TITLE, score, total)
@@ -104,16 +110,18 @@ local wreckingBall = world.find("Wrecking Ball") :: Entity
 Joint.rope(wreckingBall, nil, { bx = 1390, by = 0 })
 wreckingBall:applyImpulse(500 * wreckingBall.mass, 0)
 
--- onCollide: hard hits shake the camera; the ball changes colour on every bounce.
+-- collided: hard hits shake the camera; the ball changes colour on every
+-- bounce, with a thud as loud as the hit (Sound.play: fire and forget).
 local ball = world.find("Ball") :: Entity
-ball:onCollide(function(_other, info)
+ball.collided:connect(function(_other, info)
     if info.speed > 150 then
         ball.color = Color.fromHSV(math.random(), 0.6, 1)
+        Sound.play("assets/bounce.wav", { volume = math.min(1, info.speed / 900), speed = 0.9 + math.random() * 0.2 })
     end
 end)
 for _, e in world.all() do
     if e.physics and e.name ~= "Ball" then
-        e:onCollide(function(_other, info)
+        e.collided:connect(function(_other, info)
             if info.speed > 700 then
                 camera.shake(math.min(8, info.speed / 150), 0.15)
             end
@@ -136,7 +144,7 @@ local function pushWave()
 end
 
 local goal = world.find("Goal") :: Entity
-player:onTouch(function(other)
+player.touched:connect(function(other)
     if other == goal and not won then
         won = true
         local seconds = game.time() - startTime
@@ -149,7 +157,7 @@ player:onTouch(function(other)
         end)
     end
 end)
-player:onTouchEnd(function(other)
+player.touchEnded:connect(function(other)
     if other == goal then
         print("Stepped off the goal")
     end
@@ -221,34 +229,41 @@ local function scan()
         gx, gy, tostring(player.onGround), player.vx, player.vy))
 end
 
--- The game loop -------------------------------------------------------------
+-- Keys and clicks: input events -------------------------------------------
 
 local zoomed = false
 
-game.onUpdate(function(dt)
+-- One function per key. input.keyPressed fires once per press with the key's
+-- name (holding a key down doesn't repeat it).
+local keys: { [string]: () -> () } = {
+    E = pushWave,
+    Q = scan,
+    I = Windows.toggleInventory,
+    R = function() Player.respawn(player) end,
+    Z = function()
+        zoomed = not zoomed
+        camera.setZoom(if zoomed then 1.5 else 1)
+    end,
+    F = function() game.window.fullscreen = not game.window.fullscreen end,
+    Escape = function() game.window:close() end,   -- quits (in Studio: stops)
+}
+input.keyPressed:connect(function(key)
+    local action = keys[key]
+    if action then action() end
+end)
+
+input.mousePressed:connect(function(button)
+    if button == "Left" then click() end
+end)
+
+-- The game loop -------------------------------------------------------------
+
+game.updated:connect(function(dt)
     if not won then
         Player.control(player)
     else
         player.vx = 0
     end
-
-    -- Keys (util.pressed must run every frame, so call them all up front).
-    local zoomKey, fullKey, invKey = util.pressed("Z"), util.pressed("F"), util.pressed("I")
-    local respawnKey, scanKey, quitKey = util.pressed("R"), util.pressed("Q"), util.pressed("Escape")
-    if util.pressed("E") then pushWave() end
-
-    if zoomKey then
-        zoomed = not zoomed
-        camera.setZoom(if zoomed then 1.5 else 1)
-    end
-    if fullKey then
-        game.window.fullscreen = not game.window.fullscreen
-    end
-    if invKey then Windows.toggleInventory() end
-    if respawnKey then Player.respawn(player) end
-    if scanKey then scan() end
-    if quitKey then game.window:close() end   -- quits (in Studio: stops)
-    if util.clicked() then click() end
 
     moveLift()
 

@@ -1,0 +1,13 @@
+{
+    "background": "#4e8a3a",
+    "frameRate": 240,
+    "icon": "assets/flower_white.png",
+    "lumen": 1,
+    "main": "scripts/main.luau",
+    "name": "Grass World",
+    "window": {
+        "height": 540,
+        "width": 960
+    },
+    "ySort": true
+}

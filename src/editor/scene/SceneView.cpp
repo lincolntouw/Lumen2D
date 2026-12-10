@@ -1,6 +1,7 @@
 #include "SceneView.h"
 
 #include "core/EntityPainter.h"
+#include "core/Physics.h"
 #include "core/Theme.h"
 
 #include <QContextMenuEvent>
@@ -299,6 +300,7 @@ void SceneView::paintEvent(QPaintEvent*)
 
     paintEntities(p);
     paintSelection(p);
+    paintJoints(p);
     paintHandles(p);
     paintOverlay(p);
 }
@@ -363,6 +365,14 @@ void SceneView::paintSelection(QPainter& p)
             }
         } else {
             outline(*e, QPen(colors.accent, 2));
+            if (physics::hasHitbox(*e) && (e->solid || e->physics || e->anchored || e->sensor)) {
+                // What collides: the hitbox, dashed orange.
+                QPolygonF hit = localToWorld(*e).map(physics::hitboxOutline(*e));
+                for (QPointF& pt : hit)
+                    pt = toScreen(pt);
+                p.setPen(QPen(QColor("#ffb74d"), 1.5, Qt::DashLine));
+                p.drawPolygon(hit);
+            }
         }
     }
 
@@ -403,6 +413,116 @@ void SceneView::paintHandles(QPainter& p)
         p.drawText(toScreen(selBounds.bottomLeft()) + QPointF(0, 16), label);
     }
 
+}
+
+// Joints, in screen space: like the game's physics overlay, the selected one
+// in the accent colour with square handles to drag.
+void SceneView::paintJoints(QPainter& p)
+{
+    if (m_scene->joints.empty())
+        return;
+    const theme::Colors& colors = theme::colors();
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    for (const SceneJoint& j : m_scene->joints) {
+        const bool selected = j.id == m_selectedJoint;
+        const QPointF a = toScreen(m_scene->jointPointA(j)), b = toScreen(m_scene->jointPointB(j));
+        const QColor main = selected ? colors.accent : (j.twoPoints() ? QColor("#ffee58") : QColor("#ef5350"));
+        const double width = selected ? 2.5 : 1.5;
+        // Faint lines to the centres of what it holds, so you can see what's joined.
+        QColor faint = main;
+        faint.setAlpha(90);
+        p.setPen(QPen(faint, 1, Qt::DotLine));
+        if (const int ia = m_scene->indexOf(j.a); ia >= 0) {
+            const Entity& e = m_scene->entities[size_t(ia)];
+            p.drawLine(a, toScreen(QPointF(e.x + e.w / 2, e.y + e.h / 2)));
+        }
+        if (const int ib = m_scene->indexOf(j.b); j.b && ib >= 0) {
+            const Entity& e = m_scene->entities[size_t(ib)];
+            p.drawLine(b, toScreen(QPointF(e.x + e.w / 2, e.y + e.h / 2)));
+        }
+        p.setBrush(Qt::NoBrush);
+        switch (j.kind) {
+        case PhysicsWorld::JointKind::Hinge:
+            p.setPen(QPen(main, width));
+            p.drawEllipse(a, 5, 5);
+            p.drawPoint(a);
+            break;
+        case PhysicsWorld::JointKind::Weld:
+            p.setPen(QPen(main, width));
+            p.drawRect(QRectF(a - QPointF(4, 4), QSizeF(8, 8)));
+            p.drawLine(a - QPointF(4, 4), a + QPointF(4, 4));
+            break;
+        case PhysicsWorld::JointKind::Rope:
+            p.setPen(QPen(main, width, Qt::DashLine));
+            p.drawLine(a, b);
+            break;
+        case PhysicsWorld::JointKind::Spring: {
+            p.setPen(QPen(main, width));
+            const QLineF line(a, b);
+            const QPointF n = line.length() > 0 ? QPointF(-line.dy(), line.dx()) / line.length() * 5 : QPointF();
+            QPolygonF zig;
+            const int teeth = std::clamp(int(line.length() / 8), 4, 24);
+            for (int i = 0; i <= teeth; ++i)
+                zig << line.pointAt(double(i) / teeth) + ((i == 0 || i == teeth) ? QPointF() : (i % 2 ? n : -n));
+            p.drawPolyline(zig);
+            break;
+        }
+        }
+        if (selected) {   // handles
+            p.setBrush(Qt::white);
+            p.setPen(QPen(colors.accent, 1.5));
+            p.drawRect(QRectF(a - QPointF(HandleSize / 2, HandleSize / 2), QSizeF(HandleSize, HandleSize)));
+            if (j.twoPoints())
+                p.drawRect(QRectF(b - QPointF(HandleSize / 2, HandleSize / 2), QSizeF(HandleSize, HandleSize)));
+            p.setPen(Qt::white);
+            p.drawText((j.twoPoints() ? (a + b) / 2 : a) + QPointF(10, -10), j.name);
+        }
+    }
+    p.restore();
+}
+
+int SceneView::jointAt(const QPointF& screen, int* end) const
+{
+    constexpr double Reach = 7;   // screen pixels
+    auto near = [&](const QPointF& world) { return QLineF(toScreen(world), screen).length() <= Reach; };
+    // The selected joint's handles first, then any joint's markers.
+    for (int pass = 0; pass < 2; ++pass)
+        for (const SceneJoint& j : m_scene->joints) {
+            if ((pass == 0) != (j.id == m_selectedJoint))
+                continue;
+            if (j.twoPoints() && near(m_scene->jointPointB(j))) {
+                *end = 1;
+                return j.id;
+            }
+            if (near(m_scene->jointPointA(j))) {
+                *end = 0;
+                return j.id;
+            }
+        }
+    return 0;
+}
+
+// Dragging a joint's handle: where it holds on, as an offset from the
+// entity's centre (or a world point for a rope / spring tied to the world).
+void SceneView::dragJointAnchor(const QPointF& world, bool snapOn)
+{
+    const int i = m_scene->jointIndex(m_dragJoint);
+    if (i < 0)
+        return;
+    SceneJoint& j = m_scene->joints[size_t(i)];
+    auto snapHalf = [&](double v) { return snapOn ? std::round(v / (gridStep / 2)) * (gridStep / 2) : v; };
+    const QPointF at(snapHalf(world.x()), snapHalf(world.y()));
+    auto centre = [this](int id) {
+        const Entity* e = entity(id);
+        return e ? QPointF(e->x + e->w / 2, e->y + e->h / 2) : QPointF();
+    };
+    if (m_dragJointEnd == 0)
+        j.anchorA = at - centre(j.a);
+    else
+        j.anchorB = j.b ? at - centre(j.b) : at;
+    update();
+    emit edited();
 }
 
 // The box being dragged, the coordinates readout and the empty-scene hint.
@@ -476,6 +596,16 @@ void SceneView::mousePressEvent(QMouseEvent* e)
         snapshotMoving();
         return;
     }
+    if (int end = 0; !additive) {
+        if (const int joint = jointAt(e->position(), &end)) {
+            if (joint != m_selectedJoint)
+                emit jointClicked(joint);   // SceneDocument selects it
+            m_drag = Drag::JointAnchor;
+            m_dragJoint = joint;
+            m_dragJointEnd = end;
+            return;
+        }
+    }
     if (const int handle = additive ? -1 : handleAt(e->position()); handle >= 0) {
         m_drag = Drag::Resize;
         m_handle = handle;
@@ -488,8 +618,11 @@ void SceneView::mousePressEvent(QMouseEvent* e)
         // Empty space: box select.
         m_drag = Drag::Box;
         m_boxBase = additive ? m_selection : QList<int>{};
-        if (!additive)
+        if (!additive) {
             setSelection({});
+            if (m_selectedJoint)
+                emit jointClicked(0);   // nothing selected now
+        }
         return;
     }
     if (e->modifiers() & Qt::ControlModifier) {   // toggle
@@ -558,6 +691,11 @@ void SceneView::mouseMoveEvent(QMouseEvent* e)
     case Drag::Resize:
         if (startDrag(0, pos))
             dragResize(world, snapOn, e->modifiers() & Qt::ShiftModifier);
+        break;
+
+    case Drag::JointAnchor:
+        if (startDrag(3, pos))
+            dragJointAnchor(world, snapOn);
         break;
 
     case Drag::Box: {
@@ -662,7 +800,10 @@ void SceneView::dragResize(const QPointF& world, bool snapOn, bool keepAspect)
 // No button down: the cursor shape and the hover outline.
 void SceneView::updateHover(const QPointF& pos, const QPointF& world)
 {
-    if (onRotateHandle(pos)) {
+    int end = 0;
+    if (jointAt(pos, &end)) {
+        setCursor(Qt::PointingHandCursor);
+    } else if (onRotateHandle(pos)) {
         setCursor(Qt::CrossCursor);
     } else if (const int handle = handleAt(pos); handle >= 0) {
         setCursor(handle == 0 || handle == 2 ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor);

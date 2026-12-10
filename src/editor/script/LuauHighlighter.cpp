@@ -36,7 +36,7 @@ LuauHighlighter::LuauHighlighter(QTextDocument* doc)
     : QSyntaxHighlighter(doc)
     , m_keywordRe(R"(\b(and|break|const|continue|do|else|elseif|end|export|false|for|function|if|in|local|nil|not|or|repeat|return|then|true|type|until|while)\b)")
     // Luau standard library + the Lumen2D API (keep in sync with docs/SCRIPTING_API.md).
-    , m_builtinRe(R"(\b(print|warn|require|error|assert|pcall|xpcall|select|type|typeof|tostring|tonumber|pairs|ipairs|next|unpack|rawget|rawset|rawequal|rawlen|setmetatable|getmetatable|math|string|table|coroutine|bit32|utf8|os|buffer|vector|debug|gcinfo|newproxy|world|input|game|camera|task|Color|Window|Joint|Enum)\b)")
+    , m_builtinRe(R"(\b(print|warn|require|error|assert|pcall|xpcall|select|type|typeof|tostring|tonumber|pairs|ipairs|next|unpack|rawget|rawset|rawequal|rawlen|setmetatable|getmetatable|math|string|table|coroutine|bit32|utf8|os|buffer|vector|debug|gcinfo|newproxy|world|input|game|camera|task|Color|Window|Joint|Enum|Random|Signal|Sound|fs)\b)")
     , m_numberRe(R"(\b(0[xX][0-9a-fA-F_]+|0[bB][01_]+|\d[\d_]*(\.[\d_]+)?([eE][+-]?\d+)?)\b)")
     , m_functionRe(R"(\bfunction\s+([A-Za-z_][\w.:]*))")
     , m_selfRe(R"(\bself\b)")

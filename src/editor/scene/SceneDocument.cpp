@@ -28,6 +28,7 @@
 #include <QSplitter>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -41,6 +42,8 @@ namespace {
 
 constexpr size_t MaxUndo = 200;
 constexpr int IdRole = Qt::UserRole + 1;
+constexpr int JointRole = Qt::UserRole + 2;   // joint items: the joint id; the "Joints" item: -1
+constexpr int JointsHeaderId = -1;            // the "Joints" item's IdRole (for collapsed state)
 constexpr const char* ClipboardMime = "application/x-lumen2d-entities";
 
 
@@ -101,6 +104,23 @@ SceneDocument::SceneDocument(const QString& filePath, const QString& projectRoot
         [this] { addImage(); });
     add("folder-plus", "Folder", "Add an empty folder (to group entities, see Group)", &SceneDocument::addFolder);
     add("radio", "Sensor", "Add a sensor: detects what passes through it (onTouch), never blocks", &SceneDocument::addSensor);
+    {
+        QAction* jointAct = bar->addAction(icons::get("link"), "Joint");
+        jointAct->setToolTip("Join the selected entities with a hinge, rope, spring or weld\n"
+                             "(select one entity to join it to the world)");
+        auto* jointMenu = new QMenu(this);
+        for (auto kind : {PhysicsWorld::JointKind::Hinge, PhysicsWorld::JointKind::Rope,
+                          PhysicsWorld::JointKind::Spring, PhysicsWorld::JointKind::Weld}) {
+            QString label = PhysicsWorld::jointKindName(kind);
+            label[0] = label[0].toUpper();
+            jointMenu->addAction(label, this, [this, kind] { addJoint(kind); });
+        }
+        jointAct->setMenu(jointMenu);
+        connect(jointAct, &QAction::triggered, this, [this] { addJoint(PhysicsWorld::JointKind::Hinge); });
+        if (auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(jointAct)))
+            button->setPopupMode(QToolButton::MenuButtonPopup);
+        m_jointAct = jointAct;
+    }
     bar->addSeparator();
     m_groupAct = add("group", "Group", "Put the selected entities in a new folder (Ctrl+G)", &SceneDocument::groupSelected);
     shortcut(m_groupAct, "Ctrl+G");   // Go to Line (also Ctrl+G) is off while a scene tab is active
@@ -164,6 +184,18 @@ SceneDocument::SceneDocument(const QString& filePath, const QString& projectRoot
     connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item) {
         if (m_updatingTree)
             return;
+        if (const int jointId = item->data(0, JointRole).toInt(); jointId != 0) {   // renaming a joint
+            const int j = m_scene.jointIndex(jointId);
+            const QString name = item->text(0).trimmed();
+            if (j < 0 || name.isEmpty() || name == m_scene.joints[size_t(j)].name) {
+                QTimer::singleShot(0, this, &SceneDocument::refreshTree);
+                return;
+            }
+            pushUndo();
+            m_scene.joints[size_t(j)].name = name;
+            QTimer::singleShot(0, this, &SceneDocument::markEdited);
+            return;
+        }
         const int i = m_scene.indexOf(item->data(0, IdRole).toInt());
         const QString name = item->text(0).trimmed();
         if (i < 0 || name.isEmpty() || name == m_scene.entities[size_t(i)].name) {
@@ -177,7 +209,12 @@ SceneDocument::SceneDocument(const QString& filePath, const QString& projectRoot
     connect(m_tree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         showContextMenu(m_tree->viewport()->mapToGlobal(pos));
     });
+    connect(m_view, &SceneView::jointClicked, this, &SceneDocument::selectJoint);
     connect(m_view, &SceneView::selectionChanged, this, [this] {
+        if (!m_view->selection().isEmpty() && m_selectedJoint) {   // entities picked: the joint isn't
+            m_selectedJoint = 0;
+            m_view->setSelectedJoint(0);
+        }
         syncTreeSelection();
         updateActions();
         emit selectionChanged();
@@ -208,6 +245,8 @@ bool SceneDocument::load(QString* error)
     if (!Scene::load(m_path, &loaded, error))
         return false;
     m_scene = loaded;
+    m_selectedJoint = 0;
+    m_view->setSelectedJoint(0);
     m_undo.clear();
     m_redo.clear();
     m_revision = m_savedRevision = 0;
@@ -247,7 +286,7 @@ bool SceneDocument::saveAs(const QString& newPath, QString* error)
 
 void SceneDocument::pushUndo()
 {
-    m_undo.push_back(m_scene.entities);
+    m_undo.push_back(m_scene);
     if (m_undo.size() > MaxUndo)
         m_undo.erase(m_undo.begin());
     m_redo.clear();
@@ -268,9 +307,11 @@ void SceneDocument::undo()
 {
     if (m_undo.empty())
         return;
-    m_redo.push_back(m_scene.entities);
-    m_scene.entities = m_undo.back();
+    m_redo.push_back(m_scene);
+    m_scene = m_undo.back();
     m_undo.pop_back();
+    if (m_scene.jointIndex(m_selectedJoint) < 0)
+        selectJoint(0);
     m_view->dropMissingFromSelection();
     m_view->update();
     markEdited();
@@ -280,9 +321,11 @@ void SceneDocument::redo()
 {
     if (m_redo.empty())
         return;
-    m_undo.push_back(m_scene.entities);
-    m_scene.entities = m_redo.back();
+    m_undo.push_back(m_scene);
+    m_scene = m_redo.back();
     m_redo.pop_back();
+    if (m_scene.jointIndex(m_selectedJoint) < 0)
+        selectJoint(0);
     m_view->dropMissingFromSelection();
     m_view->update();
     markEdited();
@@ -490,12 +533,21 @@ void SceneDocument::duplicateSelected()
 void SceneDocument::deleteSelected()
 {
     const QList<int> doomed = m_view->selectionWithDescendants();
-    if (doomed.isEmpty())
+    if (doomed.isEmpty()) {
+        if (const int j = m_scene.jointIndex(m_selectedJoint); j >= 0) {   // just the joint
+            pushUndo();
+            m_scene.joints.erase(m_scene.joints.begin() + j);
+            selectJoint(0);
+            m_view->update();
+            markEdited();
+        }
         return;
+    }
     pushUndo();
     const QSet<int> gone(doomed.begin(), doomed.end());
     auto& list = m_scene.entities;
     list.erase(std::remove_if(list.begin(), list.end(), [&](const Entity& e) { return gone.contains(e.id); }), list.end());
+    m_scene.dropBrokenJoints();   // joints holding them go too
     m_view->setSelection({});
     m_view->update();
     markEdited();
@@ -624,6 +676,203 @@ void SceneDocument::rotateSelected(double degrees)
     m_view->rotateSelection(degrees);   // undo + edited come through the view's signals
 }
 
+// ---------------------------------------------------------------- joints
+
+void SceneDocument::selectJoint(int id)
+{
+    if (id && m_scene.jointIndex(id) < 0)
+        id = 0;
+    const bool changed = id != m_selectedJoint;
+    m_selectedJoint = id;
+    m_view->setSelectedJoint(id);
+    if (id && !m_view->selection().isEmpty()) {
+        m_view->setSelection({});   // emits selectionChanged (the handler keeps the joint: no entities)
+    } else {
+        syncTreeSelection();
+        updateActions();
+        if (changed)
+            emit selectionChanged();
+    }
+}
+
+void SceneDocument::addJoint(PhysicsWorld::JointKind kind)
+{
+    QList<int> ends;
+    for (int id : m_view->selection())
+        if (const int i = m_scene.indexOf(id); i >= 0 && !m_scene.entities[size_t(i)].folder)
+            ends.append(id);
+    if (ends.isEmpty() || ends.size() > 2)
+        return;
+    auto centre = [this](int id) {
+        const Entity& e = m_scene.entities[size_t(m_scene.indexOf(id))];
+        return QPointF(e.x + e.w / 2, e.y + e.h / 2);
+    };
+    SceneJoint j;
+    j.id = m_scene.nextJointId();
+    j.kind = kind;
+    j.a = ends[0];
+    j.b = ends.size() > 1 ? ends[1] : 0;
+    if (j.twoPoints()) {
+        // Centre to centre; to the world: a point above it.
+        j.anchorB = j.b ? QPointF() : centre(j.a) - QPointF(0, 128);
+    } else if (j.b) {
+        j.anchorA = (centre(j.b) - centre(j.a)) / 2;   // halfway between them
+    }
+    QString base = PhysicsWorld::jointKindName(kind);
+    base[0] = base[0].toUpper();
+    j.name = base;
+    for (int n = 2; std::any_of(m_scene.joints.begin(), m_scene.joints.end(),
+                                [&](const SceneJoint& o) { return o.name == j.name; }); ++n)
+        j.name = base + QString::number(n);
+    pushUndo();
+    m_scene.joints.push_back(j);
+    markEdited();
+    selectJoint(j.id);
+}
+
+QList<PropertyGroup> SceneDocument::jointPropertyGroups()
+{
+    const SceneJoint j = m_scene.joints[size_t(m_scene.jointIndex(m_selectedJoint))];
+    const int id = j.id;
+    using Kind = PhysicsWorld::JointKind;
+
+    // Every row edits a copy; it's kept (with an undo step) if `apply` returns no error.
+    auto setter = [this, id](std::function<QString(SceneJoint&, const QString&)> apply) -> PropertySetter {
+        return [this, id, apply](const QString& value, PropertyEditResult& r) {
+            const int i = m_scene.jointIndex(id);
+            if (i < 0) {
+                r.error = "That joint has been deleted.";
+                return false;
+            }
+            SceneJoint copy = m_scene.joints[size_t(i)];
+            if (const QString error = apply(copy, value.trimmed()); !error.isEmpty()) {
+                r.error = error;
+                return false;
+            }
+            pushUndo();
+            m_scene.joints[size_t(i)] = copy;
+            m_view->update();
+            markEdited();
+            return true;
+        };
+    };
+    auto number = [](const QString& v, double* out) {
+        bool ok = false;
+        *out = v.toDouble(&ok);
+        return ok ? QString() : QStringLiteral("Not a number: %1").arg(v);
+    };
+    auto numberRow = [&](PropertyGroup& g, const QString& name, double value, std::function<void(SceneJoint&, double)> set,
+                         double min = -1e9) {
+        g.addEditable(name, QString::number(value), PropertyRow::Number, setter([number, set, min, name](SceneJoint& s, const QString& v) {
+            double d = 0;
+            if (QString e = number(v, &d); !e.isEmpty())
+                return e;
+            if (d < min)
+                return QStringLiteral("%1 can't be less than %2").arg(name).arg(min);
+            set(s, d);
+            return QString();
+        }));
+    };
+    auto boolRow = [&](PropertyGroup& g, const QString& name, bool value, std::function<void(SceneJoint&, bool)> set) {
+        g.addEditable(name, value ? "true" : "false", PropertyRow::Bool, setter([set](SceneJoint& s, const QString& v) {
+            set(s, v == "true");
+            return QString();
+        }));
+    };
+
+    // Entity choices: by name (folders can't be joined).
+    QStringList names;
+    for (const Entity& e : m_scene.entities)
+        if (!e.folder && !names.contains(e.name))
+            names << e.name;
+    auto idByName = [this](const QString& name) {
+        for (const Entity& e : m_scene.entities)
+            if (!e.folder && e.name == name)
+                return e.id;
+        return 0;
+    };
+    auto nameOf = [this](int entityId) {
+        const int i = m_scene.indexOf(entityId);
+        return i < 0 ? QString() : m_scene.entities[size_t(i)].name;
+    };
+
+    PropertyGroup g{"Joint", {}};
+    g.addEditable("Name", j.name, PropertyRow::Text, setter([](SceneJoint& s, const QString& v) {
+        if (v.isEmpty())
+            return QString("The name can't be empty");
+        s.name = v;
+        return QString();
+    }));
+    QStringList kinds;
+    for (Kind k : {Kind::Hinge, Kind::Rope, Kind::Spring, Kind::Weld})
+        kinds << PhysicsWorld::jointKindName(k);
+    g.addChoice("Kind", PhysicsWorld::jointKindName(j.kind), kinds, setter([this](SceneJoint& s, const QString& v) {
+        Kind k;
+        if (!PhysicsWorld::parseJointKind(v, &k))
+            return QStringLiteral("Pick %1").arg("hinge, rope, spring or weld");
+        const bool wasTwo = s.twoPoints();
+        const QPointF pivot = m_scene.jointPointA(s);
+        s.kind = k;
+        if (s.twoPoints() && !wasTwo && !s.b && s.anchorB.isNull())
+            s.anchorB = pivot - QPointF(0, 128);   // rope to the world: tie it above
+        return QString();
+    }));
+    g.addChoice("Entity A", nameOf(j.a), names, setter([idByName](SceneJoint& s, const QString& v) {
+        const int a = idByName(v);
+        if (!a)
+            return QStringLiteral("No entity called %1").arg(v);
+        if (a == s.b)
+            return QString("A and B must be different entities");
+        s.a = a;
+        return QString();
+    }));
+    g.addChoice("Entity B", j.b ? nameOf(j.b) : QString("(world)"), QStringList{"(world)"} + names,
+                setter([this, idByName](SceneJoint& s, const QString& v) {
+        const QPointF pointB = m_scene.jointPointB(s);
+        if (v == "(world)") {
+            s.b = 0;
+            s.anchorB = pointB;   // stays where it was
+            return QString();
+        }
+        const int b = idByName(v);
+        if (!b)
+            return QStringLiteral("No entity called %1").arg(v);
+        if (b == s.a)
+            return QString("A and B must be different entities");
+        s.b = b;
+        s.anchorB = QPointF();
+        return QString();
+    }));
+    const bool two = j.twoPoints();
+    numberRow(g, two ? "A offset X" : "Pivot offset X", j.anchorA.x(), [](SceneJoint& s, double d) { s.anchorA.setX(d); });
+    numberRow(g, two ? "A offset Y" : "Pivot offset Y", j.anchorA.y(), [](SceneJoint& s, double d) { s.anchorA.setY(d); });
+    if (two) {
+        numberRow(g, j.b ? "B offset X" : "World point X", j.anchorB.x(), [](SceneJoint& s, double d) { s.anchorB.setX(d); });
+        numberRow(g, j.b ? "B offset Y" : "World point Y", j.anchorB.y(), [](SceneJoint& s, double d) { s.anchorB.setY(d); });
+        numberRow(g, "Length (0 = as placed)", j.length, [](SceneJoint& s, double d) { s.length = d; }, 0);
+    }
+    if (j.kind == Kind::Spring) {
+        numberRow(g, "Stiffness (per second)", j.stiffness, [](SceneJoint& s, double d) { s.stiffness = d; }, 0);
+        numberRow(g, "Damping (0..1)", j.damping, [](SceneJoint& s, double d) { s.damping = d; }, 0);
+    }
+    if (j.kind == Kind::Hinge) {
+        boolRow(g, "Motor", j.motor, [](SceneJoint& s, bool b) { s.motor = b; });
+        if (j.motor) {
+            numberRow(g, "Motor speed (deg/s)", j.motorSpeed, [](SceneJoint& s, double d) { s.motorSpeed = d; });
+            numberRow(g, "Max torque (0 = unstoppable)", j.maxTorque, [](SceneJoint& s, double d) { s.maxTorque = d; }, 0);
+        }
+        boolRow(g, "Limit angle", j.limit, [](SceneJoint& s, bool b) { s.limit = b; });
+        if (j.limit) {
+            numberRow(g, "Min angle", j.minAngle, [](SceneJoint& s, double d) { s.minAngle = d; });
+            numberRow(g, "Max angle", j.maxAngle, [](SceneJoint& s, double d) { s.maxAngle = d; });
+        }
+    }
+    boolRow(g, "Collide", j.collide, [](SceneJoint& s, bool b) { s.collide = b; });
+    g.add("In scripts", QStringLiteral("Joint.find(\"%1\")").arg(j.name));
+    g.add("Note", "Both entities need Physics, Solid or Anchored in the game");
+    return {g};
+}
+
 // ---------------------------------------------------------------- tree
 
 void SceneDocument::refreshTree()
@@ -651,6 +900,29 @@ void SceneDocument::refreshTree()
             item->setToolTip(0, "Folder: groups entities. Not drawn, no physics.");
         items.insert(e.id, item);
     }
+    // Joints, after the entities.
+    if (!m_scene.joints.empty()) {
+        auto* header = new QTreeWidgetItem(m_tree);
+        header->setText(0, QStringLiteral("Joints (%1)").arg(m_scene.joints.size()));
+        header->setIcon(0, icons::get("link"));
+        header->setData(0, IdRole, JointsHeaderId);
+        header->setData(0, JointRole, -1);
+        header->setFlags(Qt::ItemIsEnabled);
+        header->setToolTip(0, "Hinges, ropes, springs and welds in this scene. Select one to edit it.");
+        items.insert(JointsHeaderId, header);
+        for (const SceneJoint& j : m_scene.joints) {
+            auto* item = new QTreeWidgetItem(header);
+            QString kind = PhysicsWorld::jointKindName(j.kind);
+            const int ia = m_scene.indexOf(j.a), ib = m_scene.indexOf(j.b);
+            const QString a = ia < 0 ? QString("?") : m_scene.entities[size_t(ia)].name;
+            const QString b = j.b == 0 ? QString("world") : ib < 0 ? QString("?") : m_scene.entities[size_t(ib)].name;
+            item->setText(0, j.name);
+            item->setToolTip(0, QStringLiteral("%1: %2 - %3. In scripts: Joint.find(\"%4\")").arg(kind, a, b, j.name));
+            item->setIcon(0, icons::get("link"));
+            item->setData(0, JointRole, j.id);
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
+        }
+    }
     m_tree->expandAll();
     for (int id : collapsed)
         if (QTreeWidgetItem* item = items.value(id))
@@ -666,6 +938,15 @@ void SceneDocument::syncTreeSelection()
     const QList<int>& sel = m_view->selection();
     QTreeWidgetItem* current = nullptr;
     for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
+        const int jointId = (*it)->data(0, JointRole).toInt();
+        if (jointId != 0) {
+            const bool on = jointId > 0 && jointId == m_selectedJoint;
+            if ((*it)->isSelected() != on)
+                (*it)->setSelected(on);
+            if (on)
+                current = *it;
+            continue;
+        }
         const int id = (*it)->data(0, IdRole).toInt();
         const bool on = sel.contains(id);
         if ((*it)->isSelected() != on)
@@ -684,9 +965,15 @@ void SceneDocument::treeSelectionChanged()
 {
     if (m_updatingTree)
         return;
+    // A joint clicked: it alone is selected.
+    if (QTreeWidgetItem* cur = m_tree->currentItem(); cur && cur->isSelected() && cur->data(0, JointRole).toInt() > 0) {
+        selectJoint(cur->data(0, JointRole).toInt());
+        return;
+    }
     QList<int> ids;
     for (QTreeWidgetItemIterator it(m_tree, QTreeWidgetItemIterator::Selected); *it; ++it)
-        ids.append((*it)->data(0, IdRole).toInt());
+        if ((*it)->data(0, JointRole).toInt() == 0)
+            ids.append((*it)->data(0, IdRole).toInt());
     // The item clicked last becomes the "current" one.
     if (QTreeWidgetItem* cur = m_tree->currentItem(); cur && cur->isSelected()) {
         ids.removeAll(cur->data(0, IdRole).toInt());
@@ -737,6 +1024,16 @@ void SceneDocument::showContextMenu(const QPoint& globalPos)
     addMenu->addAction(icons::get("image"), "Image...", this, [this] { addImage(); });
     addMenu->addAction(icons::folder(), "Folder", this, &SceneDocument::addFolder);
     addMenu->addAction(classIcon(EntityClass::Sensor), "Sensor", this, &SceneDocument::addSensor);
+    {
+        QMenu* jointMenu = menu.addMenu(icons::get("link"), "Add Joint");
+        for (auto kind : {PhysicsWorld::JointKind::Hinge, PhysicsWorld::JointKind::Rope,
+                          PhysicsWorld::JointKind::Spring, PhysicsWorld::JointKind::Weld}) {
+            QString label = PhysicsWorld::jointKindName(kind);
+            label[0] = label[0].toUpper();
+            jointMenu->addAction(label, this, [this, kind] { addJoint(kind); });
+        }
+        jointMenu->setEnabled(m_jointAct->isEnabled());
+    }
     if (hasSel) {
         // Like Roblox's "Change class": keeps everything else about it.
         QMenu* classMenu = menu.addMenu(icons::get("class"), "Change Class");
@@ -783,7 +1080,12 @@ void SceneDocument::updateActions()
         if (const int i = m_scene.indexOf(id); i >= 0 && m_scene.entities[size_t(i)].folder)
             anyFolder = true;
     m_duplicateAct->setEnabled(hasSel);
-    m_deleteAct->setEnabled(hasSel);
+    m_deleteAct->setEnabled(hasSel || m_scene.jointIndex(m_selectedJoint) >= 0);
+    int joinable = 0;
+    for (int id : sel)
+        if (const int i = m_scene.indexOf(id); i >= 0 && !m_scene.entities[size_t(i)].folder)
+            ++joinable;
+    m_jointAct->setEnabled(joinable == 1 || joinable == 2);
     m_groupAct->setEnabled(hasSel);
     m_ungroupAct->setEnabled(anyFolder);
     m_rotateAct->setEnabled(hasSel);
@@ -794,6 +1096,9 @@ void SceneDocument::updateActions()
 QString SceneDocument::selectionTitle() const
 {
     const QList<int>& sel = m_view->selection();
+    if (sel.isEmpty())
+        if (const int j = m_scene.jointIndex(m_selectedJoint); j >= 0)
+            return m_scene.joints[size_t(j)].name;
     if (sel.size() > 1)
         return QStringLiteral("%1 entities").arg(sel.size());
     if (sel.size() == 1)
@@ -812,10 +1117,14 @@ QList<PropertyGroup> SceneDocument::propertyGroups()
         if (const int i = m_scene.indexOf(id); i >= 0)
             (m_scene.entities[size_t(i)].folder ? folders : ents).append(id);
 
+    if (sel.isEmpty() && m_scene.jointIndex(m_selectedJoint) >= 0)
+        return jointPropertyGroups();
     if (sel.isEmpty()) {
         PropertyGroup g{"Scene", {}};
         g.add("File", QFileInfo(m_path).fileName());
         g.add("Entities", QString::number(m_scene.entities.size()));
+        if (!m_scene.joints.empty())
+            g.add("Joints", QString::number(m_scene.joints.size()));
         g.add("Use in a script", QStringLiteral("world.loadScene(\"%1\")").arg(QDir(m_root).relativeFilePath(m_path)));
         g.add("Tip", "Click an entity to edit it here (Ctrl+click: several)");
         return {g};

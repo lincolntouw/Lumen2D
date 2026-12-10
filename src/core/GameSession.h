@@ -20,6 +20,7 @@
 
 namespace lumen {
 
+class AudioMixer;
 class LuauRuntime;
 class PhysicsWorld;
 
@@ -83,10 +84,17 @@ public:
     GameWorld& world() { return m_world; }
     PhysicsWorld& physics() { return *m_physics; }   // Box2D: bodies, forces, joints
     InputState& input() { return m_input; }
+    AudioMixer* audio() const { return m_audio.get(); }   // null when not running
+    std::shared_ptr<AudioMixer> audioShared() const { return m_audio; }
     const Project& project() const { return m_project; }
 
     double elapsed() const { return m_elapsed; }   // seconds of game time
-    double fps() const { return m_fps; }
+    double fps() const { return m_fps; }   // measured
+    // The frame rate the game aims for (game.setFrameRate); 0 = the monitor's.
+    void setFrameRate(int fps);
+    int frameRate() const { return m_frameRate; }
+    double targetFrameRate() const;        // frameRate, or the monitor's refresh rate for 0
+    static constexpr double PhysicsStep = 1.0 / 60;   // seconds: physics always steps at 60 Hz
 
     QSize viewportSize() const { return m_viewportSize; }
     void setViewportSize(QSize size) { m_viewportSize = size; }
@@ -118,6 +126,7 @@ protected:
 
 private:
     void onFrame();
+    void scheduleFrame();   // the frame timer, for the next frame's deadline
     void closeOwnedWindows();
     void updateCamera(double dt);   // camera.follow / bounds / shake
 
@@ -126,10 +135,14 @@ private:
     InputState m_input;
     std::unique_ptr<PhysicsWorld> m_physics;
     std::unique_ptr<LuauRuntime> m_runtime;
+    std::shared_ptr<AudioMixer> m_audio;
 
     QTimer m_timer;
     QElapsedTimer m_clock;
     qint64 m_lastFrameNs = 0;
+    qint64 m_nextFrameNs = 0;     // when the next frame is due
+    int m_frameRate = 60;
+    double m_physicsTime = 0;     // game time not yet simulated (less than one PhysicsStep)
     double m_elapsed = 0;
     double m_fps = 0;
     bool m_running = false;

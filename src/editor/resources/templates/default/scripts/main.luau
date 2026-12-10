@@ -37,7 +37,16 @@ end
 
 local SPEED = 260
 
-game.onUpdate(function(dt)
+-- Events are Signals: connect a function and it runs every time the event
+-- fires. connect returns a Connection; call :disconnect() on it to stop.
+input.keyPressed:connect(function(key)
+    if key == "Space" then
+        player.color = utils.randomColor()   -- Space: a new colour
+    end
+end)
+
+-- game.updated fires every frame; dt is the seconds since the last one.
+game.updated:connect(function(dt)
     local dx, dy = 0, 0
     if input.isKeyDown("Left") or input.isKeyDown("A") then dx -= 1 end
     if input.isKeyDown("Right") or input.isKeyDown("D") then dx += 1 end

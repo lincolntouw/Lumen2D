@@ -24,6 +24,13 @@ P flag(const char* key, const char* group, const char* label, bool Entity::*f, u
     return p;
 }
 
+P integer(const char* key, const char* group, const char* label, int Entity::*f)
+{
+    P p{key, group, label, P::Integer, P::Positive};   // all whole-number properties but z are 1 or more
+    p.integer = f;
+    return p;
+}
+
 P text(const char* key, const char* group, const char* label, QString Entity::*f, P::Limit limit = P::Any)
 {
     P p{key, group, label, P::Text, limit};
@@ -95,6 +102,11 @@ std::vector<P> makeTable()
 
         color("color", "Appearance", "Color", &Entity::color),
         text("image", "Appearance", "Image", &Entity::image),
+        integer("sheetColumns", "Appearance", "Sheet columns", &Entity::sheetColumns),
+        integer("sheetRows", "Appearance", "Sheet rows", &Entity::sheetRows),
+        integer("frame", "Appearance", "Frame", &Entity::frame),
+        flag("flipX", "Appearance", "Flip X", &Entity::flipX),
+        flag("flipY", "Appearance", "Flip Y", &Entity::flipY),
 
         text("text", "Text", "Text", &Entity::text),
         text("font", "Text", "Font", &Entity::font),
@@ -123,7 +135,13 @@ std::vector<P> makeTable()
         shapeProp(),
         pointsProp(),
         flag("oneWay", "Physics", "One-way (solid from above)", &Entity::oneWay),
+        num("drag", "Physics", "Drag", &Entity::drag, P::NonNegative),
+        num("hitboxX", "Hitbox", "X (0..1 of the box)", &Entity::hitboxX),
+        num("hitboxY", "Hitbox", "Y (0..1 of the box)", &Entity::hitboxY),
+        num("hitboxW", "Hitbox", "Width (0..1)", &Entity::hitboxW, P::NonNegative),
+        num("hitboxH", "Hitbox", "Height (0..1)", &Entity::hitboxH, P::NonNegative),
         flag("sensor", "Physics", "Sensor", &Entity::sensor, P::Saved),   // a class: see EntityClass.h
+        flag("canQuery", "Physics", "Can query (found by queries)", &Entity::canQuery),
     };
 }
 
@@ -303,6 +321,8 @@ QString EntityProperty::fromText(Entity& e, const QString& value) const
         const int i = v.toInt(&ok);
         if (!ok)
             return "Not a whole number: " + value;
+        if (const QString err = checkNumber(i); !err.isEmpty())
+            return err;
         e.*integer = i;
         return {};
     }
@@ -372,7 +392,7 @@ void EntityProperty::fromJson(Entity& e, const QJsonValue& v) const
             e.*number = clampNumber(v.toDouble());
         break;
     case Integer:
-        if (v.isDouble())
+        if (v.isDouble() && checkNumber(v.toInt(e.*integer)).isEmpty())
             e.*integer = v.toInt(e.*integer);
         break;
     case Bool:

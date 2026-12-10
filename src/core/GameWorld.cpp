@@ -1,5 +1,7 @@
 #include "core/GameWorld.h"
 
+#include <cmath>
+
 #include <algorithm>
 
 namespace lumen {
@@ -105,6 +107,23 @@ void GameWorld::clear()
     fallenHeight.reset();
 }
 
+void GameWorld::animate(double dt)
+{
+    for (auto& [id, e] : m_entities) {
+        SpriteAnimation& a = e.animation;
+        if (!a.playing || a.frames.isEmpty())
+            continue;
+        a.time += dt;
+        const int count = int(a.frames.size());
+        int step = int(std::floor(a.time * std::max(0.0, a.fps) + 1e-6));   // 6 x 1/60 is 0.0999...
+        if (step >= count && !a.loop) {
+            step = count - 1;
+            a.playing = false;   // stays on the last frame
+        }
+        e.frame = a.frames[step % count];
+    }
+}
+
 int GameWorld::destroyFallen()
 {
     if (!fallenHeight)
@@ -126,8 +145,17 @@ std::vector<const Entity*> GameWorld::drawOrder() const
     for (const auto& [id, e] : m_entities)
         if (!e.folder)
             out.push_back(&e);
-    std::stable_sort(out.begin(), out.end(),
-                     [](const Entity* a, const Entity* b) { return a->z < b->z; });
+    if (ySort) {
+        std::stable_sort(out.begin(), out.end(), [](const Entity* a, const Entity* b) {
+            if (a->z != b->z)
+                return a->z < b->z;
+            if (a->screenSpace || b->screenSpace)
+                return false;
+            return a->y + a->h < b->y + b->h;
+        });
+    } else {
+        std::stable_sort(out.begin(), out.end(), [](const Entity* a, const Entity* b) { return a->z < b->z; });
+    }
     return out;
 }
 

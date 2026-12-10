@@ -7,6 +7,7 @@
 // The full scripting API is documented in docs/SCRIPTING_API.md. When you add
 // or change a binding in core/api/, update that file too.
 
+#include "core/InputState.h"
 #include "core/PhysicsWorld.h"
 
 #include <QElapsedTimer>
@@ -15,6 +16,8 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <tuple>
+#include <unordered_map>
 #include <vector>
 
 struct lua_State;
@@ -22,6 +25,19 @@ struct lua_State;
 namespace lumen {
 
 class GameSession;
+
+// Who a signal belongs to (api/Signal.cpp). Engine signals are made the first
+// time a script reads them (entity.touched, ...); Script ones by Signal.new().
+enum class SignalOwner { Script, Game, Input, Entity, Window, Widget, Sound };
+enum class SignalEvent {
+    None,
+    Updated,                                                        // game
+    Touched, TouchEnded, Collided, SensorEntered, SensorExited,     // entity
+    Closed, Resized,                                                // window
+    Clicked, Changed, Submitted,                                    // widget
+    KeyPressed, KeyReleased, MousePressed, MouseReleased, MouseMoved, WheelScrolled,   // input
+    Ended,                                                          // sound
+};
 
 class LuauRuntime
 {
@@ -52,35 +68,61 @@ public:
     };
     CommandResult runCommand(const QString& code);
 
-    // Once per frame: calls every game.onUpdate(fn), then resumes tasks that
-    // are due (task.wait / task.delay / task.defer).
+    // Once per frame: fires game.updated (game.onUpdate), then resumes tasks
+    // that are due (task.wait / task.delay / task.defer).
     void update(double dt);
 
-    // After the physics step: calls entity:onTouch / onTouchEnd handlers for
-    // overlaps that started or ended this frame.
+    // Start of a frame: fires input.keyPressed / mousePressed / ... for the
+    // key and mouse events since the last frame (InputState::takeEvents).
+    void dispatchInput(const std::vector<InputEvent>& events);
+
+    // After the physics step: fires entity.touched / touchEnded for overlaps
+    // that started or ended this frame.
     void dispatchTouches();
 
-    // After the physics step: calls entity:onCollide handlers for this
-    // frame's impacts (PhysicsWorld::takeHits).
+    // After the physics step: fires entity.collided for this frame's impacts
+    // (PhysicsWorld::takeHits).
     void dispatchCollisions(const std::vector<PhysicsWorld::Hit>& hits);
 
-    // After the physics step: calls sensor:onSensorEnter / onSensorExit for
+    // After the physics step: fires sensor.sensorEntered / sensorExited for
     // this step's Box2D sensor events (PhysicsWorld::takeSensorEvents).
     void dispatchSensorEvents(const std::vector<PhysicsWorld::SensorEvent>& events);
-    void addSensorCallback(int entityId, int ref, bool onExit);
+
+    // Fires sound.ended for sounds that finished, and forgets released ones
+    // (AudioMixer::takeEnded / takeReleased).
+    void dispatchSoundEvents();
 
     // A game window was closed or resized (GameSession forwards these).
     enum class WindowEvent { Close, Resize };
     void windowEvent(int windowId, WindowEvent kind, QSize size = {});
 
+    // --- signals (the Signal / Connection types, api/Signal.cpp) ---
+    // Each signal has an id; its handlers are registry refs. fire() calls them
+    // in order (each in its own coroutine, so they may task.wait), then
+    // resumes the threads waiting in signal:wait().
+    using PushArgs = std::function<int(lua_State*)>;
+    int newSignal(SignalOwner owner = SignalOwner::Script, int ownerId = 0,
+                  SignalEvent event = SignalEvent::None);
+    // The engine signal for (owner, id, event), made if needed (`created` says so).
+    int signalFor(SignalOwner owner, int ownerId, SignalEvent event, bool* created = nullptr);
+    int findSignal(SignalOwner owner, int ownerId, SignalEvent event) const;   // 0 = none yet
+    bool signalExists(int signal) const { return m_signals.count(signal) != 0; }
+    SignalOwner signalOwner(int signal) const;
+    bool hasListeners(int signal) const;   // connections or waiting threads
+    int connect(int signal, int ref, bool once);   // -> connection id (takes the ref)
+    void disconnect(int signal, int connection);
+    bool isConnected(int signal, int connection) const;
+    void disconnectAll(int signal);
+    void addWaiter(int signal, lua_State* thread);   // the running thread, about to yield
+    // dropOnError: a handler that errors is disconnected (game.updated: an
+    // error every frame would flood the Output).
+    void fire(int signal, const PushArgs& args = {}, bool dropOnError = false);
+    void dropSignalsOf(SignalOwner owner, int ownerId);   // e.g. a destroyed widget
+
     // --- used by the C bindings in core/api/ ---
     GameSession* session() const { return m_session; }
     const QString& projectRoot() const { return m_projectRoot; }
     QString resolveModule(const QString& name) const;
-    void addUpdateCallback(int ref) { m_updateRefs.push_back(ref); }
-    void addTouchCallback(int entityId, int ref, bool onEnd);
-    void addCollideCallback(int entityId, int ref);
-    void addWindowCallback(int windowId, int ref, WindowEvent kind);
     // Calls the function behind registry ref `ref` in a new coroutine (so it
     // may call task.wait). pushArgs pushes the arguments and returns how many.
     bool callRef(int ref, const std::function<int(lua_State*)>& pushArgs = {});
@@ -111,17 +153,29 @@ private:
     GameSession* m_session;
     QString m_projectRoot;
     lua_State* m_L = nullptr;
-    std::vector<int> m_updateRefs;   // registry refs to onUpdate functions
-    struct TouchHandlers
+
+    struct SignalConnection { int id; int ref; bool once; };
+    struct SignalWaiter { int ref; lua_State* thread; };
+    struct SignalData
     {
-        std::vector<int> onTouch, onTouchEnd;   // registry refs
-        std::vector<int> onCollide;
-        std::vector<int> onSensorEnter, onSensorExit;
-        std::set<int> touching;                 // ids overlapping last frame
+        SignalOwner owner = SignalOwner::Script;
+        int ownerId = 0;
+        SignalEvent event = SignalEvent::None;
+        std::vector<SignalConnection> connections;
+        std::vector<SignalWaiter> waiters;
     };
-    std::map<int, TouchHandlers> m_touch;      // entity id -> handlers
-    struct WindowHandlers { std::vector<int> onClose, onResize; };
-    std::map<int, WindowHandlers> m_windowHandlers;
+    std::unordered_map<int, SignalData> m_signals;
+    std::map<std::tuple<int, int, int>, int> m_signalIndex;   // (owner, id, event) -> signal
+    int m_nextSignal = 1, m_nextConnection = 1;
+    int m_updated = 0;   // game.updated
+
+    // Entities with touch / sensor / collision signals (dispatchTouches etc.).
+    struct EntitySignals
+    {
+        int touched = 0, touchEnded = 0, collided = 0, sensorEntered = 0, sensorExited = 0;
+        std::set<int> touching;   // ids overlapping last frame
+    };
+    std::map<int, EntitySignals> m_entitySignals;   // entity id -> its signals
     std::vector<Waiting> m_waiting;
     std::vector<lua_State*> m_cancelledThisPass;
     QElapsedTimer m_watchdog;

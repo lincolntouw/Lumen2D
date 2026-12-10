@@ -4,6 +4,7 @@
 // One file per library:   Globals.cpp (print, warn, require)   Entity.cpp
 //                         World.cpp   Input.cpp   Game.cpp      Camera.cpp
 //                         Task.cpp    Color.cpp     Window.cpp
+//                         Signal.cpp (Signal, Connection)   Sound.cpp   Fs.cpp
 // Each file ends with a register*() function, called from LuauRuntime's
 // constructor. To add a library: write Foo.cpp with registerFoo(L), declare it
 // below, call it in LuauRuntime.cpp, add it to src/core/CMakeLists.txt, then
@@ -72,6 +73,15 @@ int checkEnumItem(lua_State* L, int idx, EnumId e, const char* what);
 // position (x / y in the table win); `screenSpace` the default for that.
 BurstOptions checkBurstOptions(lua_State* L, int idx, QPointF at, bool screenSpace);
 
+// ---- Signal / Connection (Signal.cpp) ----
+void pushSignal(lua_State* L, int signal);
+// Connects the function at fnIdx to `signal` and pushes the Connection (returns 1).
+int connectSignal(lua_State* L, int signal, int fnIdx, bool once = false);
+
+// ---- key and mouse button names (Input.cpp) ----
+QString keyName(int qtKey);               // Qt::Key_Space -> "Space"
+QString mouseButtonName(int qtButton);    // Qt::LeftButton -> "Left"
+
 // ---- bindings shared by two libraries (World.cpp, used by Camera.cpp) ----
 int worldSetCamera(lua_State* L);
 int worldGetCamera(lua_State* L);
@@ -88,8 +98,13 @@ void registerTask(lua_State* L);
 void registerColor(lua_State* L);
 void registerWindow(lua_State* L);   // after registerGame (adds game.window)
 void registerJoint(lua_State* L);
+void registerRandom(lua_State* L);
+void pushJointHandle(lua_State* L, int handle);   // a Joint value (Joint.cpp)
 void registerWidget(lua_State* L);
 int windowAddWidget(lua_State* L, int windowId);   // window:add (Widget.cpp); args at 2, 3
 void registerEnum(lua_State* L);
+void registerSignal(lua_State* L);   // before the libraries that have signals
+void registerSound(lua_State* L);
+void registerFs(lua_State* L);
 
 } // namespace lumen::api

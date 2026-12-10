@@ -17,6 +17,7 @@ add_library(lumen_core STATIC
     api/Globals.cpp
     api/Entity.cpp
     api/Color.cpp
+    api/Random.cpp
     api/World.cpp
     api/Input.cpp
     api/Game.cpp
@@ -28,6 +29,10 @@ add_library(lumen_core STATIC
     PhysicsWorld.h      PhysicsWorld.cpp
     api/Joint.cpp
     api/Widget.cpp
+    api/Signal.cpp
+    api/Sound.cpp
+    api/Fs.cpp
+    Audio.h             Audio.cpp
     GameView.h          GameView.cpp
     EntityPainter.h     EntityPainter.cpp
     Theme.h             Theme.cpp
@@ -49,5 +54,5 @@ target_compile_definitions(lumen_core PUBLIC
     LUMEN_VERSION="${PROJECT_VERSION}")
 
 target_link_libraries(lumen_core
-    PUBLIC  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg
+    PUBLIC  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg Qt6::Multimedia
     PRIVATE Luau.VM Luau.Compiler box2d)

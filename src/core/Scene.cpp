@@ -83,6 +83,156 @@ std::vector<Entity> Scene::fromJsonList(const QJsonArray& list, int firstId)
     return out;
 }
 
+namespace {
+
+QPointF centreOf(const Entity& e) { return QPointF(e.x + e.w / 2, e.y + e.h / 2); }
+
+// The ids in the order toJsonList writes them (depth first; missing parents = top level).
+std::vector<int> writtenOrder(const std::vector<Entity>& all)
+{
+    std::set<int> ids;
+    for (const Entity& e : all)
+        ids.insert(e.id);
+    std::vector<int> out;
+    std::function<void(int)> visit = [&](int parent) {
+        for (const Entity& e : all) {
+            const int p = ids.count(e.parent) ? e.parent : 0;
+            if (p == parent && e.id != parent) {
+                out.push_back(e.id);
+                visit(e.id);
+            }
+        }
+    };
+    visit(0);
+    return out;
+}
+
+QJsonObject jointToJson(const SceneJoint& j, const std::map<int, int>& index)
+{
+    QJsonObject o;
+    o["name"] = j.name;
+    o["kind"] = PhysicsWorld::jointKindName(j.kind);
+    o["a"] = index.at(j.a);
+    if (j.b)
+        o["b"] = index.at(j.b);
+    o["ax"] = j.anchorA.x();
+    o["ay"] = j.anchorA.y();
+    if (j.twoPoints()) {
+        o["bx"] = j.anchorB.x();
+        o["by"] = j.anchorB.y();
+        if (j.length > 0)
+            o["length"] = j.length;
+    }
+    if (j.kind == PhysicsWorld::JointKind::Spring) {
+        o["stiffness"] = j.stiffness;
+        o["damping"] = j.damping;
+    }
+    if (j.kind == PhysicsWorld::JointKind::Hinge) {
+        if (j.motor) {
+            o["motorSpeed"] = j.motorSpeed;
+            if (j.maxTorque > 0)
+                o["maxTorque"] = j.maxTorque;
+        }
+        if (j.limit) {
+            o["minAngle"] = j.minAngle;
+            o["maxAngle"] = j.maxAngle;
+        }
+    }
+    if (j.collide)
+        o["collide"] = true;
+    return o;
+}
+
+} // namespace
+
+QPointF Scene::jointPointA(const SceneJoint& j) const
+{
+    const int i = indexOf(j.a);
+    return (i < 0 ? QPointF() : centreOf(entities[size_t(i)])) + j.anchorA;
+}
+
+QPointF Scene::jointPointB(const SceneJoint& j) const
+{
+    if (!j.twoPoints())
+        return jointPointA(j);
+    if (!j.b)
+        return j.anchorB;
+    const int i = indexOf(j.b);
+    return (i < 0 ? QPointF() : centreOf(entities[size_t(i)])) + j.anchorB;
+}
+
+int Scene::nextJointId() const
+{
+    int id = 0;
+    for (const SceneJoint& j : joints)
+        id = std::max(id, j.id);
+    return id + 1;
+}
+
+int Scene::jointIndex(int id) const
+{
+    for (size_t i = 0; i < joints.size(); ++i)
+        if (joints[i].id == id)
+            return int(i);
+    return -1;
+}
+
+void Scene::dropBrokenJoints()
+{
+    joints.erase(std::remove_if(joints.begin(), joints.end(), [this](const SceneJoint& j) {
+        return indexOf(j.a) < 0 || (j.b && indexOf(j.b) < 0) || j.a == j.b;
+    }), joints.end());
+}
+
+SpawnedScene Scene::spawnInto(GameWorld& world, PhysicsWorld& physics) const
+{
+    SpawnedScene out;
+    // Tree order: a parent is always spawned before its children.
+    std::map<int, int> worldId;   // scene id -> world id
+    for (const Entity& props : entities) {
+        Entity& e = world.spawn();
+        const int id = e.id;
+        worldId[props.id] = id;
+        e = props;
+        e.id = id;
+        const auto parent = worldId.find(props.parent);
+        e.parent = parent == worldId.end() ? 0 : parent->second;
+        out.entities.push_back(id);
+    }
+    for (const SceneJoint& j : joints) {
+        const auto a = worldId.find(j.a), b = worldId.find(j.b);
+        if (a == worldId.end() || (j.b && b == worldId.end()))
+            continue;
+        PhysicsWorld::JointOptions o;
+        o.name = j.name;
+        o.collide = j.collide;
+        o.anchorA = jointPointA(j);
+        o.anchorB = jointPointB(j);
+        if (j.twoPoints() && j.length > 0)
+            o.length = j.length;
+        o.stiffness = j.stiffness;
+        o.damping = j.damping;
+        if (j.kind == PhysicsWorld::JointKind::Hinge) {
+            if (j.motor) {
+                o.motorSpeed = j.motorSpeed;
+                if (j.maxTorque > 0)
+                    o.maxTorque = j.maxTorque;
+            }
+            if (j.limit) {
+                o.minAngle = j.minAngle;
+                o.maxAngle = j.maxAngle;
+            }
+        }
+        QString error;
+        const int handle = physics.createJoint(world, j.kind, a->second, j.b ? b->second : 0, o, &error);
+        if (handle)
+            out.joints.push_back(handle);
+        else
+            out.errors << QStringLiteral("Joint %1: %2").arg(j.name, error);
+    }
+    return out;
+}
+
 int Scene::nextId() const
 {
     int id = 0;
@@ -130,6 +280,7 @@ void Scene::normalize()
     };
     visit(0);
     entities = std::move(ordered);
+    dropBrokenJoints();
 }
 
 bool Scene::load(const QString& path, Scene* out, QString* error)
@@ -151,6 +302,36 @@ bool Scene::load(const QString& path, Scene* out, QString* error)
         return false;
     }
     out->entities = fromJsonList(doc.object().value("entities").toArray());
+    // Joints point at entities by file order: index i got id i + 1 above.
+    out->joints.clear();
+    const int count = int(out->entities.size());
+    for (const QJsonValue& v : doc.object().value("joints").toArray()) {
+        const QJsonObject o = v.toObject();
+        SceneJoint j;
+        j.id = int(out->joints.size()) + 1;
+        j.name = o.value("name").toString(j.name);
+        if (!PhysicsWorld::parseJointKind(o.value("kind").toString(), &j.kind))
+            continue;
+        const int a = o.value("a").toInt(-1);
+        const int b = o.contains("b") ? o.value("b").toInt(-1) : -2;   // -2: the world
+        if (a < 0 || a >= count || b == -1 || b >= count || a == b)
+            continue;
+        j.a = a + 1;
+        j.b = b == -2 ? 0 : b + 1;
+        j.anchorA = QPointF(o.value("ax").toDouble(), o.value("ay").toDouble());
+        j.anchorB = QPointF(o.value("bx").toDouble(), o.value("by").toDouble());
+        j.length = std::max(0.0, o.value("length").toDouble(0));
+        j.stiffness = o.value("stiffness").toDouble(j.stiffness);
+        j.damping = o.value("damping").toDouble(j.damping);
+        j.motor = o.contains("motorSpeed");
+        j.motorSpeed = o.value("motorSpeed").toDouble(j.motorSpeed);
+        j.maxTorque = std::max(0.0, o.value("maxTorque").toDouble(0));
+        j.limit = o.contains("minAngle") || o.contains("maxAngle");
+        j.minAngle = o.value("minAngle").toDouble(j.minAngle);
+        j.maxAngle = o.value("maxAngle").toDouble(j.maxAngle);
+        j.collide = o.value("collide").toBool(false);
+        out->joints.push_back(j);
+    }
     return true;
 }
 
@@ -159,6 +340,17 @@ bool Scene::save(const QString& path, QString* error) const
     QJsonObject root;
     root["lumen"] = 1;
     root["entities"] = toJsonList(entities);
+    if (!joints.empty()) {
+        std::map<int, int> index;   // entity id -> position in the file
+        const std::vector<int> order = writtenOrder(entities);
+        for (size_t i = 0; i < order.size(); ++i)
+            index[order[i]] = int(i);
+        QJsonArray list;
+        for (const SceneJoint& j : joints)
+            if (index.count(j.a) && (!j.b || index.count(j.b)))
+                list.append(jointToJson(j, index));
+        root["joints"] = list;
+    }
 
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) {

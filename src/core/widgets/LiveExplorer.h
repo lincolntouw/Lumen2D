@@ -8,6 +8,7 @@
 // Used in two places: the player's Ctrl+2 window (demo builds and "Run in
 // Player") and Studio's "Live Explorer" dock while playing.
 
+#include <QHash>
 #include <QWidget>
 
 #include <map>
@@ -43,6 +44,12 @@ protected:
 private:
     void refresh();
     void rebuildTree();
+    // Adds / removes just the rows of spawned / destroyed entities (thousands
+    // of entities: a rebuild takes far too long). False if it can't (an entity
+    // changed parent...): then rebuildTree.
+    bool updateTree(const std::vector<std::pair<int, int>>& now);
+    QTreeWidgetItem* newItem(const Entity& e);
+    void updateVisibleRows();   // names / icons of the rows on screen
     void showProperties();
     int selectedId() const;      // entity id, or 0 (also for joints)
     int selectedJoint() const;   // joint handle, or 0
@@ -64,6 +71,7 @@ private:
     int m_propsForJoint = 0;
     std::map<int, bool> m_expanded;                  // entities the user opened / closed
     int m_propsFor = 0;                              // entity the property rows are for
+    QHash<int, QTreeWidgetItem*> m_items;            // entity id -> its row
 };
 
 } // namespace lumen

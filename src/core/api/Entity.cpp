@@ -4,6 +4,8 @@
 
 #include "core/api/ApiCommon.h"
 
+#include <cmath>
+
 #include "core/EntityClass.h"
 
 #include "core/EntityProperties.h"
@@ -119,7 +121,13 @@ void setEntityField(lua_State* L, Entity& e, const char* key, int v)
             e.*(p->number) = p->clampNumber(d);
             break;
         }
-        case EntityProperty::Integer: e.*(p->integer) = luaL_checkinteger(L, v); break;
+        case EntityProperty::Integer: {
+            const int i = luaL_checkinteger(L, v);
+            if (p->limit == EntityProperty::Positive && i < 1)
+                luaL_error(L, "%s must be 1 or more (got %d)", key, i);
+            e.*(p->integer) = i;
+            break;
+        }
         case EntityProperty::Bool:    e.*(p->flag) = luaL_checkboolean(L, v); break;
         case EntityProperty::Color:   e.*(p->color) = checkColor(L, v); break;
         case EntityProperty::Text:
@@ -276,46 +284,33 @@ int entityBurst(lua_State* L)
     return 1;
 }
 
-// sensor:onSensorEnter(fn(other)) / onSensorExit(fn(other)): Box2D tells us,
-// so there's no per-frame overlap check. Only bodies (solid, physics or
-// anchored entities) are noticed.
-int addSensorHandler(lua_State* L, bool exit)
+// ---- signals: entity.touched, touchEnded, collided, sensorEntered, sensorExited ----
+//
+// Fired by LuauRuntime::dispatchTouches / dispatchCollisions /
+// dispatchSensorEvents. sensorEntered / sensorExited come from Box2D, so
+// there's no per-frame overlap check; only bodies (solid, physics or anchored
+// entities) are noticed, and only sensors have them.
+
+// The signal for `event` of the entity at idx (made if needed).
+int entitySignal(lua_State* L, int idx, SignalEvent event)
 {
-    const Entity& e = checkLiveEntity(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    if (!e.sensor)
+    const Entity& e = checkLiveEntity(L, idx);
+    if ((event == SignalEvent::SensorEntered || event == SignalEvent::SensorExited) && !e.sensor)
         luaL_error(L, "%s isn't a sensor: make it with className = \"Sensor\" (or sensor = true)", qPrintable(e.name));
-    runtime(L)->addSensorCallback(e.id, lua_ref(L, 2), exit);
-    return 0;
-}
-int entityOnSensorEnter(lua_State* L) { return addSensorHandler(L, false); }
-int entityOnSensorExit(lua_State* L) { return addSensorHandler(L, true); }
-
-// entity:onTouch(fn(other)) / entity:onTouchEnd(fn(other))
-int entityOnTouch(lua_State* L)
-{
-    const Entity& e = checkLiveEntity(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    runtime(L)->addTouchCallback(e.id, lua_ref(L, 2), false);
-    return 0;
+    return runtime(L)->signalFor(SignalOwner::Entity, e.id, event);
 }
 
-int entityOnTouchEnd(lua_State* L)
+// The older entity:onTouch(fn) style: entity.touched:connect(fn).
+int connectEntity(lua_State* L, SignalEvent event)
 {
-    const Entity& e = checkLiveEntity(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    runtime(L)->addTouchCallback(e.id, lua_ref(L, 2), true);
-    return 0;
+    const int signal = entitySignal(L, 1, event);
+    return connectSignal(L, signal, 2);
 }
-
-// entity:onCollide(fn(other, info)): physics impacts, with speed and direction.
-int entityOnCollide(lua_State* L)
-{
-    const Entity& e = checkLiveEntity(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    runtime(L)->addCollideCallback(e.id, lua_ref(L, 2));
-    return 0;
-}
+int entityOnTouch(lua_State* L) { return connectEntity(L, SignalEvent::Touched); }
+int entityOnTouchEnd(lua_State* L) { return connectEntity(L, SignalEvent::TouchEnded); }
+int entityOnCollide(lua_State* L) { return connectEntity(L, SignalEvent::Collided); }
+int entityOnSensorEnter(lua_State* L) { return connectEntity(L, SignalEvent::SensorEntered); }
+int entityOnSensorExit(lua_State* L) { return connectEntity(L, SignalEvent::SensorExited); }
 
 PhysicsWorld& physicsWorld(lua_State* L) { return runtime(L)->session()->physics(); }
 
@@ -359,6 +354,127 @@ int entityApplyTorque(lua_State* L)
     return 0;
 }
 
+// entity:move(dx, dy) -> MoveResult: kinematic character movement. Moves it,
+// sliding along solid things (PhysicsWorld::move).
+int entityMove(lua_State* L)
+{
+    const Entity& e = checkLiveEntity(L, 1);
+    const double dx = luaL_checknumber(L, 2), dy = luaL_checknumber(L, 3);
+    if (!std::isfinite(dx) || !std::isfinite(dy))
+        luaL_error(L, "move: dx and dy must be numbers (got nan or inf)");
+    const PhysicsWorld::MoveResult r = physicsWorld(L).move(world(L), e.id, QPointF(dx, dy));
+    lua_createtable(L, 0, 10);
+    auto field = [L](const char* key, double v) { lua_pushnumber(L, v); lua_setfield(L, -2, key); };
+    auto flag = [L](const char* key, bool v) { lua_pushboolean(L, v); lua_setfield(L, -2, key); };
+    field("x", r.moved.x());
+    field("y", r.moved.y());
+    flag("hit", r.hit);
+    flag("onFloor", r.floor);
+    flag("onCeiling", r.ceiling);
+    flag("onWall", r.wall);
+    field("normalX", r.normal.x());
+    field("normalY", r.normal.y());
+    if (r.other) {
+        pushEntity(L, r.other);
+        lua_setfield(L, -2, "other");
+    }
+    return 1;
+}
+
+// entity:playAnimation(options): plays spritesheet frames. Options: frames =
+// {1, 2, 3} (or from = 1, to = 3), fps = 10, loop = true. Playing the same
+// frames again keeps going (call it every frame); only fps / loop change.
+int entityPlayAnimation(lua_State* L)
+{
+    Entity& e = checkLiveEntity(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    QList<int> frames;
+    lua_getfield(L, 2, "frames");
+    if (lua_istable(L, -1)) {
+        const int n = lua_objlen(L, -1);
+        for (int i = 1; i <= n; ++i) {
+            lua_rawgeti(L, -1, i);
+            if (!lua_isnumber(L, -1))
+                luaL_error(L, "playAnimation: frames must be a list of frame numbers (frames[%d] isn't a number)", i);
+            frames << int(lua_tointeger(L, -1));
+            lua_pop(L, 1);
+        }
+    } else if (!lua_isnil(L, -1)) {
+        luaL_error(L, "playAnimation: frames must be a list of frame numbers, e.g. { 1, 2, 3, 4 }");
+    }
+    lua_pop(L, 1);
+    if (frames.isEmpty()) {
+        lua_getfield(L, 2, "from");
+        lua_getfield(L, 2, "to");
+        if (lua_isnumber(L, -2) && lua_isnumber(L, -1)) {
+            const int from = int(lua_tointeger(L, -2)), to = int(lua_tointeger(L, -1));
+            if (std::abs(to - from) > 10000)
+                luaL_error(L, "playAnimation: from %d to %d is too many frames", from, to);
+            for (int f = from; ; f += to >= from ? 1 : -1) {
+                frames << f;
+                if (f == to)
+                    break;
+            }
+        }
+        lua_pop(L, 2);
+    }
+    if (frames.isEmpty())
+        luaL_error(L, "playAnimation: give frames = { 1, 2, 3 } or from = 1, to = 3");
+    for (int f : frames)
+        if (f < 1)
+            luaL_error(L, "playAnimation: frame numbers start at 1 (got %d)", f);
+    double fps = 10;
+    lua_getfield(L, 2, "fps");
+    if (!lua_isnil(L, -1)) {
+        fps = luaL_checknumber(L, -1);
+        if (!(fps >= 0) || !std::isfinite(fps))
+            luaL_error(L, "playAnimation: fps must be 0 or more");
+    }
+    lua_pop(L, 1);
+    bool loop = true;
+    lua_getfield(L, 2, "loop");
+    if (!lua_isnil(L, -1))
+        loop = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+
+    SpriteAnimation& a = e.animation;
+    if (a.playing && a.frames == frames) {
+        // Already playing: a new speed carries on from the same frame.
+        if (a.fps != fps && fps > 0)
+            a.time = a.time * a.fps / fps;
+        a.fps = fps;
+        a.loop = loop;
+        return 0;
+    }
+    a.frames = frames;
+    a.fps = fps;
+    a.loop = loop;
+    a.time = 0;
+    a.playing = true;
+    e.frame = frames.first();
+    return 0;
+}
+
+// entity:stopAnimation(frame?): stops on the current frame (or shows `frame`).
+int entityStopAnimation(lua_State* L)
+{
+    Entity& e = checkLiveEntity(L, 1);
+    e.animation.playing = false;
+    if (!lua_isnoneornil(L, 2)) {
+        const int f = luaL_checkinteger(L, 2);
+        if (f < 1)
+            luaL_error(L, "stopAnimation: frame numbers start at 1 (got %d)", f);
+        e.frame = f;
+    }
+    return 0;
+}
+
+int entityIsAnimationPlaying(lua_State* L)
+{
+    lua_pushboolean(L, checkLiveEntity(L, 1).animation.playing);
+    return 1;
+}
+
 int entityIndex(lua_State* L)
 {
     const int id = checkEntityId(L, 1);
@@ -376,6 +492,18 @@ int entityIndex(lua_State* L)
     if (is("onCollide"))   { lua_pushcfunction(L, entityOnCollide, "onCollide"); return 1; }
     if (is("onSensorEnter")) { lua_pushcfunction(L, entityOnSensorEnter, "onSensorEnter"); return 1; }
     if (is("onSensorExit"))  { lua_pushcfunction(L, entityOnSensorExit, "onSensorExit"); return 1; }
+    {
+        static const struct { const char* name; SignalEvent event; } named[] = {
+            {"touched", SignalEvent::Touched}, {"touchEnded", SignalEvent::TouchEnded},
+            {"collided", SignalEvent::Collided}, {"sensorEntered", SignalEvent::SensorEntered},
+            {"sensorExited", SignalEvent::SensorExited},
+        };
+        for (const auto& s : named)
+            if (is(s.name)) {
+                pushSignal(L, entitySignal(L, 1, s.event));
+                return 1;
+            }
+    }
     if (is("addTag"))      { lua_pushcfunction(L, entityAddTag, "addTag"); return 1; }
     if (is("removeTag"))   { lua_pushcfunction(L, entityRemoveTag, "removeTag"); return 1; }
     if (is("hasTag"))      { lua_pushcfunction(L, entityHasTag, "hasTag"); return 1; }
@@ -383,6 +511,10 @@ int entityIndex(lua_State* L)
     if (is("applyForce"))  { lua_pushcfunction(L, entityApplyForce, "applyForce"); return 1; }
     if (is("applyImpulse")) { lua_pushcfunction(L, entityApplyImpulse, "applyImpulse"); return 1; }
     if (is("applyTorque")) { lua_pushcfunction(L, entityApplyTorque, "applyTorque"); return 1; }
+    if (is("move")) { lua_pushcfunction(L, entityMove, "move"); return 1; }
+    if (is("playAnimation")) { lua_pushcfunction(L, entityPlayAnimation, "playAnimation"); return 1; }
+    if (is("stopAnimation")) { lua_pushcfunction(L, entityStopAnimation, "stopAnimation"); return 1; }
+    if (is("isAnimationPlaying")) { lua_pushcfunction(L, entityIsAnimationPlaying, "isAnimationPlaying"); return 1; }
     if (is("getChildren")) { lua_pushcfunction(L, entityGetChildren, "getChildren"); return 1; }
     if (is("getDescendants")) { lua_pushcfunction(L, entityGetDescendants, "getDescendants"); return 1; }
     if (is("findChild"))   { lua_pushcfunction(L, entityFindChild, "findChild"); return 1; }

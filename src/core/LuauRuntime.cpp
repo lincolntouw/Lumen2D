@@ -6,6 +6,7 @@
 
 #include "core/LuauRuntime.h"
 
+#include "core/Audio.h"
 #include "core/GameSession.h"
 #include "core/LogBus.h"
 #include "core/Physics.h"
@@ -50,6 +51,7 @@ LuauRuntime::LuauRuntime(GameSession* session, const QString& projectRoot)
 
     luaL_openlibs(m_L);
     api::registerGlobals(m_L);
+    api::registerSignal(m_L);
     api::registerEntity(m_L);
     api::registerColor(m_L);
     api::registerWorld(m_L);
@@ -57,10 +59,13 @@ LuauRuntime::LuauRuntime(GameSession* session, const QString& projectRoot)
     api::registerGame(m_L);
     api::registerWindow(m_L);
     api::registerJoint(m_L);
+    api::registerRandom(m_L);
     api::registerWidget(m_L);
     api::registerCamera(m_L);
     api::registerTask(m_L);
     api::registerEnum(m_L);
+    api::registerSound(m_L);
+    api::registerFs(m_L);
 
     // Freeze the built-in libraries/globals. Each script then runs in its own
     // thread with a private global table (see runFile).
@@ -124,6 +129,14 @@ void LuauRuntime::schedule(lua_State* L, int idx, double delay, bool passElapsed
 void LuauRuntime::cancel(lua_State* thread)
 {
     m_cancelledThisPass.push_back(thread);
+    for (auto& [id, signal] : m_signals)   // waiting in signal:wait()
+        for (auto w = signal.waiters.begin(); w != signal.waiters.end();)
+            if (w->thread == thread) {
+                lua_unref(m_L, w->ref);
+                w = signal.waiters.erase(w);
+            } else {
+                ++w;
+            }
     for (auto it = m_waiting.begin(); it != m_waiting.end();) {
         if (it->thread == thread) {
             lua_unref(m_L, it->ref);
@@ -164,146 +177,328 @@ bool LuauRuntime::callRef(int ref, const std::function<int(lua_State*)>& pushArg
     return ok;
 }
 
-void LuauRuntime::addTouchCallback(int entityId, int ref, bool onEnd)
+// ---- signals ----
+
+int LuauRuntime::newSignal(SignalOwner owner, int ownerId, SignalEvent event)
 {
-    TouchHandlers& h = m_touch[entityId];
-    (onEnd ? h.onTouchEnd : h.onTouch).push_back(ref);
+    const int id = m_nextSignal++;
+    SignalData& d = m_signals[id];
+    d.owner = owner;
+    d.ownerId = ownerId;
+    d.event = event;
+    return id;
 }
 
-void LuauRuntime::addCollideCallback(int entityId, int ref)
+int LuauRuntime::findSignal(SignalOwner owner, int ownerId, SignalEvent event) const
 {
-    m_touch[entityId].onCollide.push_back(ref);
+    const auto it = m_signalIndex.find({int(owner), ownerId, int(event)});
+    return it == m_signalIndex.end() ? 0 : it->second;
 }
+
+int LuauRuntime::signalFor(SignalOwner owner, int ownerId, SignalEvent event, bool* created)
+{
+    if (created)
+        *created = false;
+    if (const int id = findSignal(owner, ownerId, event))
+        return id;
+    const int id = newSignal(owner, ownerId, event);
+    m_signalIndex[{int(owner), ownerId, int(event)}] = id;
+    if (created)
+        *created = true;
+    if (owner == SignalOwner::Entity) {
+        EntitySignals& es = m_entitySignals[ownerId];
+        switch (event) {
+        case SignalEvent::Touched:       es.touched = id; break;
+        case SignalEvent::TouchEnded:    es.touchEnded = id; break;
+        case SignalEvent::Collided:      es.collided = id; break;
+        case SignalEvent::SensorEntered: es.sensorEntered = id; break;
+        case SignalEvent::SensorExited:  es.sensorExited = id; break;
+        default: break;
+        }
+    }
+    return id;
+}
+
+SignalOwner LuauRuntime::signalOwner(int signal) const
+{
+    const auto it = m_signals.find(signal);
+    return it == m_signals.end() ? SignalOwner::Script : it->second.owner;
+}
+
+bool LuauRuntime::hasListeners(int signal) const
+{
+    if (!signal)
+        return false;
+    const auto it = m_signals.find(signal);
+    return it != m_signals.end() && (!it->second.connections.empty() || !it->second.waiters.empty());
+}
+
+int LuauRuntime::connect(int signal, int ref, bool once)
+{
+    const auto it = m_signals.find(signal);
+    if (it == m_signals.end()) {
+        lua_unref(m_L, ref);
+        return 0;
+    }
+    const int id = m_nextConnection++;
+    it->second.connections.push_back({id, ref, once});
+    return id;
+}
+
+void LuauRuntime::disconnect(int signal, int connection)
+{
+    const auto it = m_signals.find(signal);
+    if (it == m_signals.end())
+        return;
+    auto& list = it->second.connections;
+    for (auto c = list.begin(); c != list.end(); ++c)
+        if (c->id == connection) {
+            lua_unref(m_L, c->ref);
+            list.erase(c);
+            return;
+        }
+}
+
+bool LuauRuntime::isConnected(int signal, int connection) const
+{
+    const auto it = m_signals.find(signal);
+    if (it == m_signals.end())
+        return false;
+    for (const SignalConnection& c : it->second.connections)
+        if (c.id == connection)
+            return true;
+    return false;
+}
+
+void LuauRuntime::disconnectAll(int signal)
+{
+    const auto it = m_signals.find(signal);
+    if (it == m_signals.end())
+        return;
+    for (const SignalConnection& c : it->second.connections)
+        lua_unref(m_L, c.ref);
+    it->second.connections.clear();
+}
+
+void LuauRuntime::addWaiter(int signal, lua_State* thread)
+{
+    const auto it = m_signals.find(signal);
+    if (it == m_signals.end())
+        return;
+    lua_pushthread(thread);
+    const int ref = lua_ref(thread, -1);   // keeps the waiting thread alive
+    lua_pop(thread, 1);
+    it->second.waiters.push_back({ref, thread});
+}
+
+void LuauRuntime::fire(int signal, const PushArgs& args, bool dropOnError)
+{
+    auto it = m_signals.find(signal);
+    if (it == m_signals.end() || (it->second.connections.empty() && it->second.waiters.empty()))
+        return;
+    // Snapshots: handlers may connect, disconnect or fire again while we go.
+    const std::vector<SignalConnection> connections = it->second.connections;
+    const std::vector<SignalWaiter> waiters = std::exchange(it->second.waiters, {});
+
+    for (const SignalConnection& c : connections) {
+        if (!isConnected(signal, c.id))
+            continue;   // disconnected by an earlier handler
+        int ref = c.ref;
+        bool unrefAfter = false;
+        if (c.once) {   // off the list before it runs, so it can't run twice
+            auto& list = m_signals[signal].connections;
+            list.erase(std::find_if(list.begin(), list.end(),
+                                    [&](const SignalConnection& x) { return x.id == c.id; }));
+            unrefAfter = true;
+        }
+        const bool ok = callRef(ref, args);
+        if (unrefAfter)
+            lua_unref(m_L, ref);
+        if (!ok && dropOnError && isConnected(signal, c.id)) {
+            log().error("(this handler was disconnected)");
+            disconnect(signal, c.id);
+        }
+    }
+    for (const SignalWaiter& w : waiters) {
+        if (lua_costatus(m_L, w.thread) == LUA_COSUS) {
+            const int nargs = args ? args(w.thread) : 0;
+            resumeThread(w.thread, nargs);
+        }
+        lua_unref(m_L, w.ref);
+    }
+}
+
+void LuauRuntime::dropSignalsOf(SignalOwner owner, int ownerId)
+{
+    for (auto it = m_signals.begin(); it != m_signals.end();) {
+        if (it->second.owner == owner && it->second.ownerId == ownerId && owner != SignalOwner::Script) {
+            for (const SignalConnection& c : it->second.connections)
+                lua_unref(m_L, c.ref);
+            for (const SignalWaiter& w : it->second.waiters)
+                lua_unref(m_L, w.ref);   // never resumed: what they waited for is gone
+            m_signalIndex.erase({int(owner), ownerId, int(it->second.event)});
+            it = m_signals.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (owner == SignalOwner::Entity)
+        m_entitySignals.erase(ownerId);
+}
+
+// ---- engine events -> signals ----
 
 void LuauRuntime::dispatchCollisions(const std::vector<PhysicsWorld::Hit>& hits)
 {
-    if (m_touch.empty() || hits.empty())
+    if (m_entitySignals.empty() || hits.empty())
         return;
     GameWorld& world = m_session->world();
     for (const PhysicsWorld::Hit& hit : hits) {
         for (int side = 0; side < 2; ++side) {
             const int self = side == 0 ? hit.a : hit.b;
             const int other = side == 0 ? hit.b : hit.a;
-            auto it = m_touch.find(self);
-            if (it == m_touch.end() || it->second.onCollide.empty())
+            auto it = m_entitySignals.find(self);
+            if (it == m_entitySignals.end() || !hasListeners(it->second.collided))
+                continue;
+            if (!world.find(self) || !world.find(other))
                 continue;
             // The normal points away from the other entity, towards this one.
             const QPointF normal = side == 0 ? -hit.normal : hit.normal;
-            const std::vector<int> refs = it->second.onCollide;   // handlers may add more
-            for (int ref : refs) {
-                if (!world.find(self) || !world.find(other))
-                    break;
-                callRef(ref, [&](lua_State* L) {
-                    api::pushEntity(L, other);
-                    lua_createtable(L, 0, 5);
-                    lua_pushnumber(L, hit.speed);       lua_setfield(L, -2, "speed");
-                    lua_pushnumber(L, normal.x());      lua_setfield(L, -2, "normalX");
-                    lua_pushnumber(L, normal.y());      lua_setfield(L, -2, "normalY");
-                    lua_pushnumber(L, hit.point.x());   lua_setfield(L, -2, "x");
-                    lua_pushnumber(L, hit.point.y());   lua_setfield(L, -2, "y");
-                    return 2;
-                });
-            }
+            fire(it->second.collided, [&](lua_State* L) {
+                api::pushEntity(L, other);
+                lua_createtable(L, 0, 5);
+                lua_pushnumber(L, hit.speed);       lua_setfield(L, -2, "speed");
+                lua_pushnumber(L, normal.x());      lua_setfield(L, -2, "normalX");
+                lua_pushnumber(L, normal.y());      lua_setfield(L, -2, "normalY");
+                lua_pushnumber(L, hit.point.x());   lua_setfield(L, -2, "x");
+                lua_pushnumber(L, hit.point.y());   lua_setfield(L, -2, "y");
+                return 2;
+            });
         }
     }
 }
 
-void LuauRuntime::addSensorCallback(int entityId, int ref, bool onExit)
-{
-    TouchHandlers& h = m_touch[entityId];
-    (onExit ? h.onSensorExit : h.onSensorEnter).push_back(ref);
-}
-
 void LuauRuntime::dispatchSensorEvents(const std::vector<PhysicsWorld::SensorEvent>& events)
 {
-    if (m_touch.empty() || events.empty())
+    if (m_entitySignals.empty() || events.empty())
         return;
     GameWorld& world = m_session->world();
     for (const PhysicsWorld::SensorEvent& ev : events) {
-        auto it = m_touch.find(ev.sensor);
-        if (it == m_touch.end())
+        auto it = m_entitySignals.find(ev.sensor);
+        if (it == m_entitySignals.end())
             continue;
-        const std::vector<int> refs = ev.enter ? it->second.onSensorEnter : it->second.onSensorExit;   // copy
-        for (int ref : refs) {
-            if (!world.find(ev.sensor) || !world.find(ev.visitor))
-                break;   // destroyed by an earlier handler
-            const int visitor = ev.visitor;
-            callRef(ref, [visitor](lua_State* L) { api::pushEntity(L, visitor); return 1; });
-        }
+        const int signal = ev.enter ? it->second.sensorEntered : it->second.sensorExited;
+        if (!hasListeners(signal) || !world.find(ev.sensor) || !world.find(ev.visitor))
+            continue;   // (destroyed by an earlier handler)
+        const int visitor = ev.visitor;
+        fire(signal, [visitor](lua_State* L) { api::pushEntity(L, visitor); return 1; });
     }
 }
 
 void LuauRuntime::dispatchTouches()
 {
-    if (m_touch.empty())
+    if (m_entitySignals.empty())
         return;
     GameWorld& world = m_session->world();
 
-    // Handlers may destroy entities or add handlers: work from a snapshot of ids.
+    // Handlers may destroy entities or connect more: work from a snapshot of ids.
     std::vector<int> ids;
-    for (const auto& [id, h] : m_touch)
+    ids.reserve(m_entitySignals.size());
+    for (const auto& [id, s] : m_entitySignals)
         ids.push_back(id);
 
     for (int id : ids) {
-        auto it = m_touch.find(id);
-        if (it == m_touch.end())
+        auto it = m_entitySignals.find(id);
+        if (it == m_entitySignals.end())
             continue;
         const Entity* e = world.find(id);
-        if (!e) {   // destroyed: drop its handlers
-            for (int ref : it->second.onTouch) lua_unref(m_L, ref);
-            for (int ref : it->second.onTouchEnd) lua_unref(m_L, ref);
-            for (int ref : it->second.onCollide) lua_unref(m_L, ref);
-            for (int ref : it->second.onSensorEnter) lua_unref(m_L, ref);
-            for (int ref : it->second.onSensorExit) lua_unref(m_L, ref);
-            m_touch.erase(it);
+        if (!e) {   // destroyed: drop its signals and their handlers
+            dropSignalsOf(SignalOwner::Entity, id);
             continue;
         }
-        if (it->second.onTouch.empty() && it->second.onTouchEnd.empty())
-            continue;   // only onCollide handlers
+        const int touched = it->second.touched, touchEnded = it->second.touchEnded;
+        if (!hasListeners(touched) && !hasListeners(touchEnded)) {
+            it->second.touching.clear();   // nobody listens: start afresh when someone does
+            continue;
+        }
         // Half a pixel of slack, so a body resting on a floor counts as touching it.
         std::set<int> now;
         for (const Entity* other : physics::overlapping(world, *e, 0.5))
             now.insert(other->id);
 
-        const std::set<int> before = it->second.touching;
-        it->second.touching = now;
-        const std::vector<int> onTouch = it->second.onTouch;       // copies: handlers may add more
-        const std::vector<int> onTouchEnd = it->second.onTouchEnd;
-
+        const std::set<int> before = std::exchange(it->second.touching, now);
         for (int other : now)
-            if (!before.count(other))
-                for (int ref : onTouch)
-                    if (world.find(id) && world.find(other))
-                        callRef(ref, [other](lua_State* L) { api::pushEntity(L, other); return 1; });
+            if (!before.count(other) && world.find(id) && world.find(other))
+                fire(touched, [other](lua_State* L) { api::pushEntity(L, other); return 1; });
         // Not for destroyed entities: the handler couldn't read anything from them.
         for (int other : before)
-            if (!now.count(other))
-                for (int ref : onTouchEnd)
-                    if (world.find(id) && world.find(other))
-                        callRef(ref, [other](lua_State* L) { api::pushEntity(L, other); return 1; });
+            if (!now.count(other) && world.find(id) && world.find(other))
+                fire(touchEnded, [other](lua_State* L) { api::pushEntity(L, other); return 1; });
     }
-}
-
-void LuauRuntime::addWindowCallback(int windowId, int ref, WindowEvent kind)
-{
-    WindowHandlers& h = m_windowHandlers[windowId];
-    (kind == WindowEvent::Close ? h.onClose : h.onResize).push_back(ref);
 }
 
 void LuauRuntime::windowEvent(int windowId, WindowEvent kind, QSize size)
 {
-    auto it = m_windowHandlers.find(windowId);
-    if (it == m_windowHandlers.end())
-        return;
-    const std::vector<int> refs = kind == WindowEvent::Close ? it->second.onClose : it->second.onResize;
-    for (int ref : refs)
-        callRef(ref, [kind, size](lua_State* L) {
-            if (kind == WindowEvent::Close)
-                return 0;
-            lua_pushnumber(L, size.width());
-            lua_pushnumber(L, size.height());
-            return 2;
+    const int signal = findSignal(SignalOwner::Window, windowId,
+                                  kind == WindowEvent::Close ? SignalEvent::Closed : SignalEvent::Resized);
+    fire(signal, [kind, size](lua_State* L) {
+        if (kind == WindowEvent::Close)
+            return 0;
+        lua_pushnumber(L, size.width());
+        lua_pushnumber(L, size.height());
+        return 2;
+    });
+}
+
+void LuauRuntime::dispatchInput(const std::vector<InputEvent>& events)
+{
+    for (const InputEvent& ev : events) {
+        SignalEvent kind = SignalEvent::None;
+        switch (ev.kind) {
+        case InputEvent::KeyDown:   kind = SignalEvent::KeyPressed; break;
+        case InputEvent::KeyUp:     kind = SignalEvent::KeyReleased; break;
+        case InputEvent::MouseDown: kind = SignalEvent::MousePressed; break;
+        case InputEvent::MouseUp:   kind = SignalEvent::MouseReleased; break;
+        case InputEvent::MouseMove: kind = SignalEvent::MouseMoved; break;
+        case InputEvent::Wheel:     kind = SignalEvent::WheelScrolled; break;
+        }
+        const int signal = findSignal(SignalOwner::Input, 0, kind);
+        if (!hasListeners(signal))
+            continue;
+        fire(signal, [&ev](lua_State* L) {
+            switch (ev.kind) {
+            case InputEvent::KeyDown:
+            case InputEvent::KeyUp:
+                api::pushString(L, api::keyName(ev.key));
+                return 1;
+            case InputEvent::MouseDown:
+            case InputEvent::MouseUp:
+                api::pushString(L, api::mouseButtonName(ev.button));
+                lua_pushnumber(L, ev.world.x());
+                lua_pushnumber(L, ev.world.y());
+                return 3;
+            case InputEvent::MouseMove:
+                lua_pushnumber(L, ev.world.x());
+                lua_pushnumber(L, ev.world.y());
+                return 2;
+            case InputEvent::Wheel:
+                lua_pushnumber(L, ev.delta);
+                return 1;
+            }
+            return 0;
         });
+    }
+}
+
+void LuauRuntime::dispatchSoundEvents()
+{
+    AudioMixer* mixer = m_session->audio();
+    if (!mixer)
+        return;
+    for (int voice : mixer->takeEnded())
+        fire(findSignal(SignalOwner::Sound, voice, SignalEvent::Ended));
+    for (int voice : mixer->takeReleased())
+        dropSignalsOf(SignalOwner::Sound, voice);
 }
 
 void LuauRuntime::runScheduler()
@@ -427,27 +622,9 @@ LuauRuntime::CommandResult LuauRuntime::runCommand(const QString& code)
 
 void LuauRuntime::update(double dt)
 {
-    // Each handler runs in a fresh coroutine so it may call task.wait().
-    // Index loop: callbacks may register more callbacks while we iterate.
-    for (size_t i = 0; i < m_updateRefs.size();) {
-        const int ref = m_updateRefs[i];
-        lua_State* co = lua_newthread(m_L);
-        lua_getref(m_L, ref);
-        lua_pushnumber(m_L, dt);
-        lua_xmove(m_L, co, 2);
-
-        const bool ok = resumeThread(co, 1);
-        lua_pop(m_L, 1);   // the thread
-
-        if (!ok) {
-            log().error("(this game.onUpdate handler was disconnected)");
-            lua_unref(m_L, ref);
-            m_updateRefs.erase(m_updateRefs.begin() + qsizetype(i));
-            continue;
-        }
-        ++i;
-    }
-
+    if (!m_updated)
+        m_updated = signalFor(SignalOwner::Game, 0, SignalEvent::Updated);
+    fire(m_updated, [dt](lua_State* L) { lua_pushnumber(L, dt); return 1; }, true);
     runScheduler();
 }
 

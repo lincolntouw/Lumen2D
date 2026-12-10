@@ -14,15 +14,15 @@ function Coins.setup(player: Entity, onCollect: () -> ()): number
         end
     end
 
-    -- onTouch fires once when another entity starts touching the player.
-    player:onTouch(function(other)
+    -- player.touched fires once when another entity starts touching the player.
+    player.touched:connect(function(other)
         if other.name == "Coin" then
             other:destroy()
             onCollect()
         end
     end)
 
-    game.onUpdate(function(dt)
+    game.updated:connect(function(dt)
         for i, coin in coins do
             local e = coin.entity
             if e.alive then

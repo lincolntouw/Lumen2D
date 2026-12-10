@@ -105,6 +105,7 @@ bool CodeEditor::event(QEvent* e)
             || (k->key() == Qt::Key_L && mods == (Qt::ControlModifier | Qt::ShiftModifier))
             || ((k->key() == Qt::Key_Up || k->key() == Qt::Key_Down) && mods == (Qt::ControlModifier | Qt::AltModifier))
             || ((k->key() == Qt::Key_Up || k->key() == Qt::Key_Down) && mods == Qt::AltModifier)
+            || (k->key() == Qt::Key_C && mods == (Qt::ControlModifier | Qt::ShiftModifier))
             || ((k->key() == Qt::Key_Up || k->key() == Qt::Key_Down || k->key() == Qt::Key_Left || k->key() == Qt::Key_Right)
                 && mods == (Qt::ShiftModifier | Qt::AltModifier))
             || (!m_extraCursors.isEmpty()
@@ -130,7 +131,10 @@ void CodeEditor::mousePressEvent(QMouseEvent* e)
         applyBoxSelection();
         return;
     }
-    m_boxActive = false;    if (e->button() == Qt::LeftButton && (e->modifiers() & Qt::AltModifier)) {
+    m_boxActive = false;
+    if (e->button() == Qt::LeftButton && mods == Qt::NoModifier && swatchClicked(e->position().toPoint()))
+        return;   // a colour swatch: the picker
+    if (e->button() == Qt::LeftButton && (e->modifiers() & Qt::AltModifier)) {
         // Alt+Click: add a cursor here, or remove the one that's already here.
         const QTextCursor clicked = cursorForPosition(e->position().toPoint());
         QList<QTextCursor> cursors{textCursor()};
@@ -164,6 +168,7 @@ void CodeEditor::mouseMoveEvent(QMouseEvent* e)
         applyBoxSelection();
         return;
     }
+    viewport()->setCursor(overSwatch(e->position().toPoint()) ? Qt::PointingHandCursor : Qt::IBeamCursor);
     QPlainTextEdit::mouseMoveEvent(e);
 }
 
@@ -179,6 +184,7 @@ void CodeEditor::mouseReleaseEvent(QMouseEvent* e)
 void CodeEditor::paintEvent(QPaintEvent* e)
 {
     QPlainTextEdit::paintEvent(e);
+    paintColorSwatches(e);
     if (m_extraCursors.isEmpty())
         return;
     // Extra carets (QPlainTextEdit only draws the main one).

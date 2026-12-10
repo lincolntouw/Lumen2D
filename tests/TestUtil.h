@@ -85,6 +85,7 @@ inline bool startProject(GameSession& session, const QString& dir)
         return false;
     }
     session.setManualStepping(true);
+    qputenv("LUMEN_NO_AUDIO", "1");   // tests never make a sound
     return session.start(p);
 }
 

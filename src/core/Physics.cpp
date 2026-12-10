@@ -8,9 +8,10 @@
 namespace lumen::physics {
 namespace {
 
+// The hitbox, unrotated, grown by `inflate` on every side.
 QRectF box(const Entity& e, double inflate = 0)
 {
-    return QRectF(e.x - inflate, e.y - inflate, e.w + 2 * inflate, e.h + 2 * inflate);
+    return hitboxRect(e).adjusted(-inflate, -inflate, inflate, inflate);
 }
 
 // Separating axis test for two convex polygons. Touching edges don't count.
@@ -60,19 +61,49 @@ double cross(QPointF o, QPointF a, QPointF b)
     return (a.x() - o.x()) * (b.y() - o.y()) - (a.y() - o.y()) * (b.x() - o.x());
 }
 
+// The convex hull of `points` (fractions) scaled to a w x h box centred on 0,0.
+QPolygonF hullOf(const QList<QPointF>& points, double width, double height);
+
+QPolygonF outlineOf(const Entity& e, double w, double h, int circleSegments)
+{
+    if (e.shape == EntityShape::Circle) {
+        const double r = std::max(0.0, std::min(w, h) / 2);
+        QPolygonF poly;
+        for (int i = 0; i < circleSegments; ++i) {
+            const double a = 2 * 3.14159265358979323846 * i / circleSegments;
+            poly << QPointF(r * std::cos(a), r * std::sin(a));
+        }
+        return poly;
+    }
+    if (e.shape == EntityShape::Polygon) {
+        const QPolygonF hull = hullOf(e.points, w, h);
+        if (!hull.isEmpty())
+            return hull;
+    }
+    return QPolygonF({QPointF(-w / 2, -h / 2), QPointF(w / 2, -h / 2), QPointF(w / 2, h / 2), QPointF(-w / 2, h / 2)});
+}
+
+// Holds the hitbox at any rotation: for quickly skipping things far away.
+QRectF bounds(const Entity& e)
+{
+    const QRectF r = hitboxRect(e);
+    if (e.rotation == 0)
+        return r.adjusted(-0.5, -0.5, 0.5, 0.5);
+    const QPointF c(e.x + e.w / 2, e.y + e.h / 2);   // it turns around the box centre
+    const double far = std::hypot(std::max(std::abs(r.left() - c.x()), std::abs(r.right() - c.x())),
+                                  std::max(std::abs(r.top() - c.y()), std::abs(r.bottom() - c.y()))) + 0.5;
+    return QRectF(c - QPointF(far, far), QSizeF(2 * far, 2 * far));
+}
+
 bool isBoxLike(const Entity& e) { return e.shape == EntityShape::Box || (e.shape == EntityShape::Polygon && polygonHull(e).isEmpty()); }
 
-} // namespace
-
-double circleRadius(const Entity& e) { return std::max(0.0, std::min(e.w, e.h) / 2); }
-
-QPolygonF polygonHull(const Entity& e)
+QPolygonF hullOf(const QList<QPointF>& points, double width, double height)
 {
-    if (e.points.size() < 3)
+    if (points.size() < 3)
         return {};
     std::vector<QPointF> p;
-    for (const QPointF& f : e.points)
-        p.push_back(QPointF((f.x() - 0.5) * e.w, (f.y() - 0.5) * e.h));
+    for (const QPointF& f : points)
+        p.push_back(QPointF((f.x() - 0.5) * width, (f.y() - 0.5) * height));
     std::sort(p.begin(), p.end(), [](QPointF a, QPointF b) { return a.x() != b.x() ? a.x() < b.x() : a.y() < b.y(); });
     // Andrew's monotone chain.
     std::vector<QPointF> h(2 * p.size());
@@ -97,38 +128,56 @@ QPolygonF polygonHull(const Entity& e)
     return QPolygonF(QList<QPointF>(h.begin(), h.end()));
 }
 
-QPolygonF localOutline(const Entity& e, int circleSegments)
+} // namespace
+
+double circleRadius(const Entity& e) { return std::max(0.0, std::min(e.w, e.h) / 2); }
+
+QPolygonF polygonHull(const Entity& e) { return hullOf(e.points, e.w, e.h); }
+
+QPolygonF localOutline(const Entity& e, int circleSegments) { return outlineOf(e, e.w, e.h, circleSegments); }
+
+bool hasHitbox(const Entity& e) { return e.hitboxX != 0 || e.hitboxY != 0 || e.hitboxW != 1 || e.hitboxH != 1; }
+
+QRectF hitboxRect(const Entity& e)
 {
-    if (e.shape == EntityShape::Circle) {
-        const double r = circleRadius(e);
-        QPolygonF poly;
-        for (int i = 0; i < circleSegments; ++i) {
-            const double a = 2 * 3.14159265358979323846 * i / circleSegments;
-            poly << QPointF(r * std::cos(a), r * std::sin(a));
-        }
-        return poly;
-    }
-    if (e.shape == EntityShape::Polygon) {
-        const QPolygonF hull = polygonHull(e);
-        if (!hull.isEmpty())
-            return hull;
-    }
-    return QPolygonF({QPointF(-e.w / 2, -e.h / 2), QPointF(e.w / 2, -e.h / 2), QPointF(e.w / 2, e.h / 2), QPointF(-e.w / 2, e.h / 2)});
+    if (!hasHitbox(e))
+        return QRectF(e.x, e.y, e.w, e.h);
+    return QRectF(e.x + e.hitboxX * e.w, e.y + e.hitboxY * e.h, std::max(0.0, e.hitboxW) * e.w, std::max(0.0, e.hitboxH) * e.h);
+}
+
+QPointF hitboxOffset(const Entity& e)
+{
+    return QPointF((e.hitboxX + std::max(0.0, e.hitboxW) / 2 - 0.5) * e.w, (e.hitboxY + std::max(0.0, e.hitboxH) / 2 - 0.5) * e.h);
+}
+
+double hitboxRadius(const Entity& e) { return std::max(0.0, std::min(std::max(0.0, e.hitboxW) * e.w, std::max(0.0, e.hitboxH) * e.h) / 2); }
+
+QPolygonF hitboxOutline(const Entity& e, int circleSegments)
+{
+    if (!hasHitbox(e))
+        return localOutline(e, circleSegments);
+    QPolygonF poly = outlineOf(e, std::max(0.0, e.hitboxW) * e.w, std::max(0.0, e.hitboxH) * e.h, circleSegments);
+    poly.translate(hitboxOffset(e));
+    return poly;
 }
 
 QPolygonF shape(const Entity& e, double inflate)
 {
-    QPolygonF poly = localOutline(e);
+    QPolygonF poly = hitboxOutline(e);
     if (inflate != 0) {
+        const QPointF c = hitboxOffset(e);
         if (isBoxLike(e)) {
-            poly = QPolygonF({QPointF(-e.w / 2 - inflate, -e.h / 2 - inflate), QPointF(e.w / 2 + inflate, -e.h / 2 - inflate),
-                              QPointF(e.w / 2 + inflate, e.h / 2 + inflate), QPointF(-e.w / 2 - inflate, e.h / 2 + inflate)});
+            const QRectF r = QRectF(c - QPointF(std::max(0.0, e.hitboxW) * e.w / 2, std::max(0.0, e.hitboxH) * e.h / 2),
+                                    QSizeF(std::max(0.0, e.hitboxW) * e.w, std::max(0.0, e.hitboxH) * e.h))
+                                 .adjusted(-inflate, -inflate, inflate, inflate);
+            poly = QPolygonF({r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()});
         } else {
             // Push every corner out from the centre (close enough for touch slack).
             for (QPointF& p : poly) {
-                const double len = std::hypot(p.x(), p.y());
+                const QPointF d = p - c;
+                const double len = std::hypot(d.x(), d.y());
                 if (len > 0)
-                    p += p / len * inflate;
+                    p += d / len * inflate;
             }
         }
     }
@@ -153,7 +202,7 @@ std::vector<const Entity*> query(const GameWorld& world, const QRectF& area)
     QPolygonF areaPoly(area);
     areaPoly.removeLast();
     for (const auto& [id, e] : world.entities()) {
-        if (e.folder)
+        if (e.folder || !e.canQuery)
             continue;   // folders only group entities: nothing to hit
         if (point) {
             if (shape(e).containsPoint(area.topLeft(), Qt::OddEvenFill))
@@ -170,8 +219,9 @@ std::vector<const Entity*> overlapping(const GameWorld& world, const Entity& e, 
     std::vector<const Entity*> out;
     if (e.folder)
         return out;
+    const QRectF reach = bounds(e).adjusted(-inflate, -inflate, inflate, inflate);
     for (const auto& [id, other] : world.entities())
-        if (id != e.id && !other.folder && overlaps(e, other, inflate))
+        if (id != e.id && !other.folder && other.canQuery && bounds(other).intersects(reach) && overlaps(e, other, inflate))
             out.push_back(&other);
     return topmostFirst(std::move(out));
 }

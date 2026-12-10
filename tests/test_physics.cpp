@@ -4,6 +4,7 @@
 // The scripts measure and print; the test checks the numbers.
 
 #include "TestUtil.h"
+#include "core/Physics.h"
 
 #include "core/PhysicsWorld.h"
 
@@ -333,6 +334,261 @@ end)
         QCOMPARE(int(rays.size()), 2);
         QVERIFY(rays[0].hit && std::abs(rays[0].point.y() - 300) < 0.01);
         QVERIFY(!rays[1].hit);
+    }
+
+    void frameRateIndependent()
+    {
+        // Physics steps at a fixed 60 Hz: the same simulation at 30, 60 and
+        // 120 frames a second, a push applied every frame included.
+        const QString dir = makeProject(tmp, "Fps", {{"scripts/main.luau", R"LUA(
+world.setGravity(0, 900)
+world.spawn({ x = 0, y = 400, w = 400, h = 20, solid = true })
+local ball = world.spawn({ name = "Ball", x = 100, y = 0, w = 20, h = 20, physics = true, shape = "circle", bounciness = 0.6 })
+local rocket = world.spawn({ name = "Rocket", x = 300, y = 300, w = 10, h = 10, physics = true })
+game.onUpdate(function()
+    rocket:applyForce(0, -1350 * rocket.mass)   -- 1.5 x gravity, every frame: goes up at 450 px/s^2
+end)
+)LUA"}});
+        auto simulate = [&](int fps, QPointF* ball, QPointF* rocket, QPointF* offset) {
+            GameSession s;
+            QVERIFY(startProject(s, dir));
+            for (int i = 0; i < 2 * fps; ++i)   // 2 seconds: 120 physics steps
+                s.advance(1.0 / fps);
+            *ball = QPointF(s.world().findByName("Ball")->x, s.world().findByName("Ball")->y);
+            *rocket = QPointF(s.world().findByName("Rocket")->x, s.world().findByName("Rocket")->y);
+            s.advance(1.0 / fps);   // at 120 fps this frame has no physics step: drawn between steps
+            *offset = s.world().findByName("Rocket")->drawOffset;
+        };
+        QPointF b60, r60, o60, b30, r30, o30, b120, r120, o120;
+        simulate(60, &b60, &r60, &o60);
+        simulate(30, &b30, &r30, &o30);
+        simulate(120, &b120, &r120, &o120);
+        QVERIFY2(QLineF(b60, b30).length() < 0.01 && QLineF(b60, b120).length() < 0.01,
+                 qPrintable(QString("%1,%2 %3,%4 %5,%6").arg(b60.x()).arg(b60.y()).arg(b30.x()).arg(b30.y()).arg(b120.x()).arg(b120.y())));
+        QVERIFY2(QLineF(r60, r30).length() < 0.05 && QLineF(r60, r120).length() < 0.05,
+                 qPrintable(QString("%1 %2 %3").arg(r60.y()).arg(r30.y()).arg(r120.y())));
+        QVERIFY2(r60.y() < 0, qPrintable(QString::number(r60.y())));   // it did fly: 300 - 450 * 2^2 / 2
+        // The rocket is going up: between steps it's drawn below where it is
+        // now (half way back towards the step before).
+        QVERIFY2(o120.y() > 1 && std::abs(o120.x()) < 1e-6, qPrintable(QString::number(o120.y())));
+    }
+
+    void interpolationTeleport()
+    {
+        // A body moved by a script between steps is drawn where it was put.
+        const QString dir = makeProject(tmp, "Teleport", {{"scripts/main.luau", R"LUA(
+world.setGravity(0, 900)
+local b = world.spawn({ name = "B", x = 0, y = 0, w = 10, h = 10, physics = true })
+game.setFrameRate(120)
+print("T rate", game.getFrameRate())
+print("T bad", pcall(function() game.setFrameRate(5) end))
+local n = 0
+game.onUpdate(function()
+    n += 1
+    if n == 61 then b.x = 500 end
+end)
+)LUA"}});
+        LogRecorder log;
+        GameSession s;
+        QVERIFY(startProject(s, dir));
+        QCOMPARE(log.tagged("rate"), "120");
+        QVERIFY2(log.tagged("bad").contains("10 to 1000"), qPrintable(log.tagged("bad")));
+        QCOMPARE(s.frameRate(), 120);
+        for (int i = 0; i < 60; ++i)
+            s.advance(1.0 / 120);
+        s.advance(1.0 / 120);   // frame 61: teleported, and no physics step this frame
+        const Entity* b = s.world().findByName("B");
+        QCOMPARE(b->x, 500.0);
+        QCOMPARE(b->drawOffset, QPointF());
+    }
+
+    void characterMove()
+    {
+        // entity:move slides along solid things; no physics needed on the mover.
+        const QString dir = makeProject(tmp, "Mover", {{"scripts/main.luau", R"LUA(
+local function box(x, y, w, h, extra)
+    local t = { x = x, y = y, w = w, h = h, solid = true }
+    for k, v in extra or {} do t[k] = v end
+    return world.spawn(t)
+end
+local wall = box(200, 0, 20, 400, { name = "Wall" })
+local floor = box(0, 400, 600, 20, { name = "Floor" })
+local p = world.spawn({ name = "P", x = 100, y = 100, w = 32, h = 32 })
+
+-- Straight into the wall: stops at it.
+local r = p:move(200, 0)
+print(string.format("T wall\tx=%.1f hit=%s wall=%s floor=%s other=%s nx=%.2f", p.x, tostring(r.hit), tostring(r.onWall),
+    tostring(r.onFloor), r.other and r.other.name or "-", r.normalX))
+-- Diagonally into it: slides down along it.
+r = p:move(50, 50)
+print(string.format("T slide\tx=%.1f y=%.1f", p.x, p.y))
+-- Falling onto the floor: lands on it, onFloor and onGround.
+for i = 1, 60 do r = p:move(0, 20) end
+print(string.format("T floor\ty=%.1f floor=%s ground=%s", p.y, tostring(r.onFloor), tostring(p.onGround)))
+r = p:move(0, 0.2)   -- resting on it: still on the floor
+print("T rest", r.onFloor, r.hit)
+r = p:move(-30, 0)   -- walking along it
+print(string.format("T walk\tx=%.1f y=%.1f floor=%s", p.x, p.y, tostring(r.onFloor)))
+
+-- Sensors, non-solid things and itself don't block.
+world.spawn({ x = 0, y = 300, w = 100, h = 20, sensor = true })
+world.spawn({ x = 0, y = 250, w = 100, h = 20, physics = true, gravityScale = 0 })
+local q = world.spawn({ name = "Q", x = 20, y = 200, w = 20, h = 20, solid = true, anchored = true })
+r = q:move(0, 100)
+print(string.format("T through\ty=%.1f hit=%s", q.y, tostring(r.hit)))
+
+-- One-way platforms: up through, land on top.
+box(300, 200, 100, 10, { oneWay = true })
+local j = world.spawn({ x = 330, y = 250, w = 20, h = 20 })
+j:move(0, -100)
+print(string.format("T up\ty=%.1f", j.y))
+j:move(0, 100)
+print(string.format("T down\ty=%.1f", j.y))
+
+-- Hitboxes: a tree's trunk blocks, its leaves don't; the mover uses its feet.
+local tree = world.spawn({ name = "Tree", x = 400, y = 0, w = 60, h = 100, solid = true,
+    hitboxX = 0.3, hitboxY = 0.8, hitboxW = 0.4, hitboxH = 0.2 })
+local walker = world.spawn({ x = 350, y = 0, w = 20, h = 40, hitboxY = 0.75, hitboxH = 0.25 })
+walker:move(100, 0)          -- walks under the leaves (its feet are at y 30..40)
+print(string.format("T leaves\tx=%.1f", walker.x))
+walker.x = 350 walker.y = 60  -- feet at 90..100: the trunk (80..100)
+r = walker:move(100, 0)
+print(string.format("T trunk\tx=%.1f other=%s", walker.x, r.other and r.other.name or "-"))
+print("T bad", pcall(function() walker:move(0 / 0, 0) end))
+)LUA"}});
+        LogRecorder log;
+        GameSession s;
+        QVERIFY(startProject(s, dir));
+        const QString wallLine = log.tagged("wall");
+        QVERIFY2(value(wallLine, "x") > 166 && value(wallLine, "x") <= 168.3, qPrintable(wallLine));   // 200 - 32
+        QVERIFY2(wallLine.contains("hit=true wall=true floor=false other=Wall nx=-1.00"), qPrintable(wallLine));
+        const QString slide = log.tagged("slide");
+        QVERIFY2(value(slide, "x") > 166 && value(slide, "x") <= 168.3 && std::abs(value(slide, "y") - 150) < 1, qPrintable(slide));
+        const QString floorLine = log.tagged("floor");
+        QVERIFY2(value(floorLine, "y") > 366 && value(floorLine, "y") <= 368.3, qPrintable(floorLine));   // 400 - 32
+        QVERIFY2(floorLine.contains("floor=true ground=true"), qPrintable(floorLine));
+        QCOMPARE(log.tagged("rest"), "true\ttrue");
+        const QString walk = log.tagged("walk");
+        QVERIFY2(std::abs(value(walk, "x") - (value(slide, "x") - 30)) < 0.5 && walk.contains("floor=false"), qPrintable(walk));
+        QVERIFY2(log.tagged("through").startsWith("y=300.0 hit=false"), qPrintable(log.tagged("through")));
+        QVERIFY2(std::abs(value(log.tagged("up"), "y") - 150) < 0.5, qPrintable(log.tagged("up")));
+        QVERIFY2(std::abs(value(log.tagged("down"), "y") - 180) < 1, qPrintable(log.tagged("down")));   // on top: 200 - 20
+        QVERIFY2(std::abs(value(log.tagged("leaves"), "x") - 450) < 0.5, qPrintable(log.tagged("leaves")));
+        const QString trunk = log.tagged("trunk");
+        QVERIFY2(value(trunk, "x") > 396 && value(trunk, "x") < 399 && trunk.contains("other=Tree"), qPrintable(trunk));   // 418 - 20
+        QVERIFY2(log.tagged("bad").contains("nan"), qPrintable(log.tagged("bad")));
+        QVERIFY(log.errors.isEmpty());
+    }
+
+    void hitboxAndDrag()
+    {
+        // Box2D uses the hitbox: a box lands on the floor's hitbox, which
+        // starts 50 px into its picture. Drag slows a body down by itself.
+        const QString dir = makeProject(tmp, "HitboxDrag", {{"scripts/main.luau", R"LUA(
+world.setGravity(0, 900)
+world.spawn({ x = 0, y = 300, w = 400, h = 100, solid = true, hitboxY = 0.5, hitboxH = 0.5 })
+local b = world.spawn({ x = 100, y = 200, w = 20, h = 20, physics = true })
+local glide = world.spawn({ x = 0, y = 0, w = 10, h = 10, physics = true, gravityScale = 0, vx = 200 })
+local slow = world.spawn({ x = 0, y = 100, w = 10, h = 10, physics = true, gravityScale = 0, vx = 200, drag = 3 })
+task.delay(1, function()
+    print(string.format("T land\ty=%.1f", b.y))
+    print(string.format("T drag\tglide=%.0f slow=%.0f", glide.vx, slow.vx))
+end)
+)LUA"}});
+        LogRecorder log;
+        GameSession s;
+        QVERIFY(startProject(s, dir));
+        run(s, 1.1);
+        QVERIFY2(std::abs(value(log.tagged("land"), "y") - 330) < 1.5, qPrintable(log.tagged("land")));   // 350 - 20
+        const QString drag = log.tagged("drag");
+        QVERIFY2(value(drag, "glide") > 195 && value(drag, "slow") < 30, qPrintable(drag));
+    }
+
+    void grassWorldExample()
+    {
+        // examples/GrassWorld: walks right through the endless meadow. Chunks
+        // come and go (the entity count stays bounded), trees block, and the
+        // same seed makes the same trees.
+        const QString dir = QStringLiteral(QT_TESTCASE_SOURCEDIR) + "/../examples/GrassWorld";
+        auto treesNear = [](GameSession& s) {
+            QStringList out;
+            for (const auto& [id, e] : s.world().entities())
+                if (e.name == "Tree" && std::abs(e.x) < 600 && std::abs(e.y) < 400)
+                    out << QString("%1,%2").arg(e.x, 0, 'f', 1).arg(e.y, 0, 'f', 1);
+            out.sort();
+            return out;
+        };
+        QStringList first;
+        for (int round = 0; round < 2; ++round) {
+            LogRecorder log;
+            GameSession s;
+            QVERIFY(startProject(s, dir));
+            run(s, 0.1);
+            QVERIFY2(log.errors.isEmpty(), qPrintable(log.errors.join('\n')));
+            QVERIFY(s.world().ySort);
+            const QStringList trees = treesNear(s);
+            if (round == 0) {
+                first = trees;
+                QVERIFY(!trees.isEmpty());
+            } else {
+                QCOMPARE(trees, first);   // same seed, same world
+            }
+            const size_t atStart = s.world().entities().size();
+            QVERIFY2(atStart > 500 && atStart < 4000, qPrintable(QString::number(atStart)));
+
+            s.input().keysDown.insert(Qt::Key_D);
+            s.input().keysDown.insert(Qt::Key_Shift);
+            run(s, 6);
+            const Entity* player = s.world().findByName("Player");
+            QVERIFY(player);
+            QVERIFY2(player->x > 600, qPrintable(QString::number(player->x)));   // got somewhere (around trees)
+            QVERIFY2(s.world().entities().size() < 4000, qPrintable(QString::number(s.world().entities().size())));
+            // Not inside any trunk.
+            for (const auto& [id, e] : s.world().entities())
+                if (e.name == "Tree")
+                    QVERIFY2(!physics::overlaps(*player, e), qPrintable(QString("in a tree at %1,%2").arg(e.x).arg(e.y)));
+            QVERIFY2(log.errors.isEmpty(), qPrintable(log.errors.join('\n')));
+        }
+    }
+
+    void sceneJoints()
+    {
+        // The start scene's joints are made when the game starts (with their
+        // names), and world.loadScene returns its joints too.
+        const QString scene = R"JSON({ "lumen": 1,
+  "entities": [ { "name": "Wheel", "x": 100, "y": 100, "w": 40, "h": 40, "physics": true, "shape": "circle" },
+                { "name": "Lamp", "x": 300, "y": 200, "w": 20, "h": 20, "physics": true },
+                { "name": "Deco", "x": 0, "y": 0, "w": 10, "h": 10 } ],
+  "joints": [ { "name": "Axle", "kind": "hinge", "a": 0, "motorSpeed": 90 },
+              { "name": "Cord", "kind": "rope", "a": 1, "ax": 0, "ay": -10, "bx": 310, "by": 100 },
+              { "name": "Bad", "kind": "weld", "a": 2 } ] })JSON";
+        const QString dir = makeProject(tmp, "SceneJointsRun", {
+            {"project.lumen", R"({ "lumen": 1, "name": "J", "main": "scripts/main.luau", "scene": "scenes/s.scene" })"},
+            {"scenes/s.scene", scene.toUtf8()},
+            {"scripts/main.luau", R"LUA(
+world.setGravity(0, 900)
+local axle = Joint.find("Axle")
+print("T find\tkind=" .. axle.kind .. " name=" .. axle.name .. " missing=" .. tostring(Joint.find("Nope") == nil))
+local ents, joints = world.loadScene("scenes/s.scene")
+print("T load\tentities=" .. #ents .. " joints=" .. #joints)
+task.delay(1, function()
+    print(string.format("T run\tangle=%.0f lampY=%.1f", axle.angle, world.find("Lamp").y))
+end)
+)LUA"}});
+        LogRecorder log;
+        GameSession s;
+        QVERIFY(startProject(s, dir));
+        QVERIFY2(log.tagged("find").contains("kind=hinge name=Axle missing=true"), qPrintable(log.tagged("find")));
+        QVERIFY2(log.tagged("load").contains("entities=3 joints=2"), qPrintable(log.tagged("load")));
+        bool warned = false;   // Deco has no body: a warning, not an error
+        for (const QString& l : log.lines)
+            warned = warned || (l.contains("Joint Bad") && l.contains("Deco"));
+        QVERIFY(warned);
+        run(s, 1.1);
+        const QString runLine = log.tagged("run");
+        QVERIFY2(value(runLine, "angle") > 45, qPrintable(runLine));   // the motor turned it
+        // The lamp hangs on its cord: at most 100 px (the cord) below the point.
+        QVERIFY2(value(runLine, "lampY") < 205 && value(runLine, "lampY") > 150, qPrintable(runLine));
     }
 
     void raycasts()

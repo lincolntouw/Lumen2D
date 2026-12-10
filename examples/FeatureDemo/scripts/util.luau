@@ -2,25 +2,8 @@
 
 local util = {}
 
--- input.isKeyDown tells you a key is held; these tell you it was *just* pressed.
--- Call them every frame (they remember last frame's state).
-local wasDown: { [string]: boolean } = {}
-
-function util.pressed(key: string): boolean
-    local down = input.isKeyDown(key)
-    local before = wasDown[key] == true
-    wasDown[key] = down
-    return down and not before
-end
-
-local mouseWasDown = false
-
-function util.clicked(): boolean
-    local down = input.isMouseDown()
-    local before = mouseWasDown
-    mouseWasDown = down
-    return down and not before
-end
+-- (Key presses: input.keyPressed:connect(fn), or input.wasKeyPressed(key)
+-- inside game.updated. See scripts/main.luau.)
 
 function util.clamp(value: number, lo: number, hi: number): number
     return math.max(lo, math.min(hi, value))

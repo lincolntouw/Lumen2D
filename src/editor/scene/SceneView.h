@@ -17,6 +17,10 @@
 // The world position under the mouse is shown in the bottom-left corner.
 //   drop an image from the Explorer onto it to add an image entity
 //
+// Joints are drawn too (pivot circles, ropes, zigzag springs, weld squares).
+// Click a joint's marker to select it; drag the selected joint's square
+// handles to move where it holds on (snaps to half the grid).
+//
 // Folders aren't drawn and can't be clicked: select them in the scene tree.
 // A selected folder is shown as a dashed box around everything in it.
 //
@@ -51,6 +55,8 @@ public:
     const QList<int>& selection() const { return m_selection; }   // ids, last = most recent
     void setSelection(const QList<int>& ids);
     void dropMissingFromSelection();   // after undo etc.: forget ids that are gone
+    void setSelectedJoint(int id) { m_selectedJoint = id; update(); }   // SceneDocument keeps this in step
+    int selectedJoint() const { return m_selectedJoint; }
 
     // The selection plus everything inside it (what a move/rotate affects),
     // without duplicates, in scene order.
@@ -76,6 +82,7 @@ signals:
     void imageDropped(const QString& relativePath, const QPointF& worldPos);
     void deleteRequested();
     void contextMenuRequested(const QPoint& globalPos);
+    void jointClicked(int id);
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -90,7 +97,7 @@ protected:
     void leaveEvent(QEvent*) override;
 
 private:
-    enum class Drag { None, Pan, Move, Resize, Rotate, Box };
+    enum class Drag { None, Pan, Move, Resize, Rotate, Box, JointAnchor };
 
     QPointF toWorld(const QPointF& screen) const { return screen / m_zoom + m_camera; }
     QPointF toScreen(const QPointF& world) const { return (world - m_camera) * m_zoom; }
@@ -100,6 +107,10 @@ private:
     void paintEntities(QPainter& p);
     void paintSelection(QPainter& p);
     void paintHandles(QPainter& p);
+    void paintJoints(QPainter& p);
+    // A joint marker under the mouse: its id, and which end (0 = A, 1 = B). 0 if none.
+    int jointAt(const QPointF& screen, int* end) const;
+    void dragJointAnchor(const QPointF& world, bool snapOn);
     void paintOverlay(QPainter& p);
     // mouseMoveEvent, per kind of drag
     void dragMove(const QPointF& world, bool snapOn);
@@ -144,6 +155,8 @@ private:
     QPointF m_mouseScreen;            // for the coordinates readout
     bool m_mouseInside = false;
     QVariantAnimation* m_frameAnim = nullptr;
+    int m_selectedJoint = 0;
+    int m_dragJoint = 0, m_dragJointEnd = 0;   // JointAnchor drag
 };
 
 } // namespace lumen

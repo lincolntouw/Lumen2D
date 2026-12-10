@@ -34,12 +34,12 @@ function Windows.toggleInventory()
         background = Color.fromHex("#2b3245"),
     })
     w:center()
-    w:onResize(function(width, height)
+    w.resized:connect(function(width, height)
         print(string.format("Inventory resized to %.0fx%.0f", width, height))
-     end)  
-    w:onClose(function()
+    end)
+    w.closed:connect(function()
         print("Inventory closed")
-    end) 
+    end)
 
     inventory = w
 end
@@ -54,7 +54,7 @@ function Windows.showWin(seconds: number, onClosed: () -> ())
     })
     w:center()
     w:focus()
-    w:onClose(onClosed)
+    w.closed:once(onClosed)
 end
 
 return Windows

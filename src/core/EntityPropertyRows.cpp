@@ -160,7 +160,7 @@ QList<PropertyGroup> entityPropertyRows(const EntityRowsSource& src)
                 {EntityProperty::Color, PropertyRow::Color}};
             PropertyRow& row = g.addEditable(p->label, current, kinds.value(p->type, PropertyRow::Text), plain);
             if (p->type == EntityProperty::Integer)
-                row.min = -100000;
+                row.min = p->limit == EntityProperty::Positive ? 1 : -100000;
         }
 
         if (key == "z" && !many && src.parentName)

@@ -24,13 +24,19 @@ using Kind = PhysicsWorld::JointKind;
 
 PhysicsWorld& physicsWorld(lua_State* L) { return runtime(L)->session()->physics(); }
 
-void pushJoint(lua_State* L, int handle)
+} // namespace
+
+void pushJointHandle(lua_State* L, int handle)
 {
     int* data = static_cast<int*>(lua_newuserdata(L, sizeof(int)));
     *data = handle;
     luaL_getmetatable(L, JointMeta);
     lua_setmetatable(L, -2);
 }
+
+namespace {
+
+void pushJoint(lua_State* L, int handle) { pushJointHandle(L, handle); }
 
 int checkJoint(lua_State* L, int idx) { return *static_cast<int*>(luaL_checkudata(L, idx, JointMeta)); }
 
@@ -235,6 +241,18 @@ int jointChain(lua_State* L)
     return 1;
 }
 
+// Joint.find(name) -> Joint?: a working joint with this name (scene joints
+// have the name given in the editor; scripts can set joint.name).
+int jointFind(lua_State* L)
+{
+    const int handle = physicsWorld(L).findJoint(checkQString(L, 1));
+    if (handle)
+        pushJoint(L, handle);
+    else
+        lua_pushnil(L);
+    return 1;
+}
+
 int jointDestroy(lua_State* L)
 {
     physicsWorld(L).destroyJoint(checkJoint(L, 1));
@@ -254,6 +272,7 @@ int jointIndex(lua_State* L)
     else if (is("angle"))      lua_pushnumber(L, pw.jointAngle(j));
     else if (is("motorSpeed")) lua_pushnumber(L, pw.jointMotorSpeed(j));
     else if (is("length"))     lua_pushnumber(L, pw.jointLength(j));
+    else if (is("name"))       pushString(L, pw.jointName(j));
     else                       luaL_error(L, "Joint has no property '%s'", key);
     return 1;
 }
@@ -275,6 +294,8 @@ int jointNewIndex(lua_State* L)
         if (kind != Kind::Rope && kind != Kind::Spring)
             luaL_error(L, "only ropes and springs have a length");
         pw.setJointLength(j, luaL_checknumber(L, 3));
+    } else if (std::strcmp(key, "name") == 0) {
+        pw.setJointName(j, lua_isnil(L, 3) ? QString() : checkQString(L, 3));
     } else if (std::strcmp(key, "alive") == 0 || std::strcmp(key, "kind") == 0 || std::strcmp(key, "angle") == 0) {
         luaL_error(L, "Joint.%s is read-only", key);
     } else {
@@ -312,6 +333,7 @@ void registerJoint(lua_State* L)
         {"spring", jointSpring},
         {"weld", jointWeld},
         {"chain", jointChain},
+        {"find", jointFind},
         {nullptr, nullptr},
     };
     luaL_register(L, "Joint", lib);

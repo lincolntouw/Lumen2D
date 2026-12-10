@@ -4,6 +4,10 @@
 
 #include <box2d/box2d.h>
 
+#include <QTransform>
+
+#include <cfloat>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -72,21 +76,25 @@ struct ShapeGeometry
     enum { Box, Circle, Polygon } kind = Box;
     double area = 0;
     float radius = 0;            // Circle
+    b2Vec2 centre{};             // Circle: in the body's frame (the hitbox's offset)
     b2Polygon polygon{};         // Box / Polygon
 };
 
 ShapeGeometry geometryOf(const Entity& e)
 {
     ShapeGeometry g;
+    const QPointF offset = physics::hitboxOffset(e);
+    const double hw = std::max(0.0, e.hitboxW) * e.w, hh = std::max(0.0, e.hitboxH) * e.h;
     if (e.shape == EntityShape::Circle) {
         g.kind = ShapeGeometry::Circle;
-        g.radius = float(std::max(0.5, physics::circleRadius(e)));
+        g.radius = float(std::max(0.5, physics::hitboxRadius(e)));
+        g.centre = {float(offset.x()), float(offset.y())};
         g.area = 3.14159265358979323846 * g.radius * g.radius;
         return g;
     }
     if (e.shape == EntityShape::Polygon) {
-        const QPolygonF hull = physics::polygonHull(e);
-        if (hull.size() >= 3 && hull.size() <= B2_MAX_POLYGON_VERTICES) {
+        const QPolygonF hull = physics::hitboxOutline(e);
+        if (!physics::polygonHull(e).isEmpty() && hull.size() >= 3 && hull.size() <= B2_MAX_POLYGON_VERTICES) {
             b2Vec2 pts[B2_MAX_POLYGON_VERTICES];
             for (int i = 0; i < hull.size(); ++i)
                 pts[i] = {float(hull[i].x()), float(hull[i].y())};
@@ -104,8 +112,9 @@ ShapeGeometry geometryOf(const Entity& e)
             }
         }
     }
-    g.polygon = b2MakeBox(float(std::max(0.5, e.w / 2)), float(std::max(0.5, e.h / 2)));
-    g.area = e.w * e.h;
+    g.polygon = b2MakeOffsetBox(float(std::max(0.5, hw / 2)), float(std::max(0.5, hh / 2)),
+                                {float(offset.x()), float(offset.y())}, b2Rot_identity);
+    g.area = hw * hh;
     return g;
 }
 
@@ -121,6 +130,7 @@ struct Synced
     double x = 0, y = 0, w = 0, h = 0, rotation = 0;
     double vx = 0, vy = 0, angularVelocity = 0;
     bool solid = false, lockRotation = false, oneWay = false, sensor = false;
+    double drag = 0, hitboxX = 0, hitboxY = 0, hitboxW = 1, hitboxH = 1;
     EntityShape shape = EntityShape::Box;
     QList<QPointF> points;
     double mass = 1, friction = 1, bounciness = 0, gravityScale = 1;
@@ -134,6 +144,7 @@ Synced snapshot(const Entity& e, double groundVx)
     s.x = e.x; s.y = e.y; s.w = e.w; s.h = e.h; s.rotation = e.rotation;
     s.vx = e.vx; s.vy = e.vy; s.angularVelocity = e.angularVelocity;
     s.solid = e.solid; s.lockRotation = e.lockRotation; s.oneWay = e.oneWay; s.sensor = e.sensor;
+    s.drag = e.drag; s.hitboxX = e.hitboxX; s.hitboxY = e.hitboxY; s.hitboxW = e.hitboxW; s.hitboxH = e.hitboxH;
     s.shape = e.shape; s.points = e.points;
     s.mass = e.mass; s.friction = e.friction; s.bounciness = e.bounciness; s.gravityScale = e.gravityScale;
     s.groundVx = groundVx;
@@ -166,6 +177,7 @@ struct Body
     b2ShapeId shape = b2_nullShapeId;
     Synced last;
     Edges edges;
+    double prevX = 0, prevY = 0, prevRotation = 0;   // before the last step (drawing in between)
 };
 
 constexpr float EdgeEpsilon = 0.1f;    // pixels: boxes this close count as touching
@@ -297,7 +309,7 @@ struct PhysicsWorld::Impl
     b2WorldId world = b2_nullWorldId;
     b2BodyId ground = b2_nullBodyId;   // fixed anchor for joints attached to "the world"
     std::map<int, Body> bodies;        // entity id -> body
-    struct Joint { b2JointId id; JointKind kind; int a = 0, b = 0; };   // a, b: entity ids (0 = world)
+    struct Joint { b2JointId id; JointKind kind; int a = 0, b = 0; QString name; };   // a, b: entity ids (0 = world)
     std::vector<SensorEvent> sensorEvents;
     // Rays cast since the last step (pending), and before it (shown in the overlay).
     std::vector<DebugRay> pendingRays, shownRays;
@@ -319,11 +331,16 @@ struct PhysicsWorld::Impl
         bd.angularVelocity = float(e.angularVelocity * Deg);
         bd.gravityScale = float(e.gravityScale);
         bd.fixedRotation = e.lockRotation;
+        bd.linearDamping = float(std::max(0.0, e.drag));
+        bd.angularDamping = float(std::max(0.0, e.drag));
         bd.userData = reinterpret_cast<void*>(intptr_t(e.id));
         b.body = b2CreateBody(world, &bd);
 
         makeShape(e, b);
         b.last = snapshot(e, 0);
+        b.prevX = e.x;
+        b.prevY = e.y;
+        b.prevRotation = e.rotation;
         placeEdges(e, b);
     }
 
@@ -342,7 +359,7 @@ struct PhysicsWorld::Impl
         sd.userData = &b;
         const ShapeGeometry g = geometryOf(e);
         if (g.kind == ShapeGeometry::Circle) {
-            const b2Circle circle{{0, 0}, g.radius};
+            const b2Circle circle{g.centre, g.radius};
             b.shape = b2CreateCircleShape(b.body, &sd, &circle);
         } else {
             b.shape = b2CreatePolygonShape(b.body, &sd, &g.polygon);
@@ -445,7 +462,8 @@ struct PhysicsWorld::Impl
             b2Body_SetType(b.body, b2Type(kind));
         if (e.solid != l.solid)
             b2Shape_SetFilter(b.shape, filterFor(e));
-        const bool newShape = e.shape != l.shape || e.points != l.points || e.sensor != l.sensor;
+        const bool newShape = e.shape != l.shape || e.points != l.points || e.sensor != l.sensor || e.hitboxX != l.hitboxX
+                              || e.hitboxY != l.hitboxY || e.hitboxW != l.hitboxW || e.hitboxH != l.hitboxH;
         if (newShape || e.w != l.w || e.h != l.h) {
             // A different outline (or sensor-ness): a new Box2D shape.
             b2DestroyShape(b.shape, false);
@@ -462,8 +480,16 @@ struct PhysicsWorld::Impl
             b2Body_SetGravityScale(b.body, float(e.gravityScale));
         if (e.lockRotation != l.lockRotation)
             b2Body_SetFixedRotation(b.body, e.lockRotation);
-        if (e.x != l.x || e.y != l.y || e.rotation != l.rotation || e.w != l.w || e.h != l.h)
+        if (e.drag != l.drag) {
+            b2Body_SetLinearDamping(b.body, float(std::max(0.0, e.drag)));
+            b2Body_SetAngularDamping(b.body, float(std::max(0.0, e.drag)));
+        }
+        if (e.x != l.x || e.y != l.y || e.rotation != l.rotation || e.w != l.w || e.h != l.h) {
             b2Body_SetTransform(b.body, centreOf(e), b2MakeRot(float(e.rotation * Deg)));
+            b.prevX = e.x;   // a script put it here: no drawing in between from where it was
+            b.prevY = e.y;
+            b.prevRotation = e.rotation;
+        }
         if (kind != Kind::Static) {
             if (e.vx != l.vx || e.vy != l.vy)
                 b2Body_SetLinearVelocity(b.body, {float(e.vx + l.groundVx), float(e.vy)});
@@ -751,6 +777,7 @@ void PhysicsWorld::step(GameWorld& world, double dt)
     d->shownRays.swap(d->pendingRays);
     d->pendingRays.clear();
     sync(world);
+    applyPending(world);
 
     // 4. Simulate.
     if (dt > 0) {
@@ -777,6 +804,10 @@ void PhysicsWorld::sync(GameWorld& world)
     for (auto it = d->bodies.begin(); it != d->bodies.end();) {
         const Entity* e = world.find(it->first);
         if (!e || kindOf(*e) == Kind::None) {
+            if (Entity* gone = world.find(it->first)) {   // lost its body: drawn where it is
+                gone->drawOffset = {};
+                gone->drawRotationOffset = 0;
+            }
             d->forgetEdges(it->second);
             b2DestroyBody(it->second.body);   // also destroys its joints
             it = d->bodies.erase(it);
@@ -797,6 +828,41 @@ void PhysicsWorld::sync(GameWorld& world)
     }
 }
 
+// Forces from this frame (and frames without a step before it), spread over the
+// steps this frame makes: each step gets its share for as long as it lasts.
+void PhysicsWorld::applyPending(GameWorld& world)
+{
+    if (m_pending.empty() || m_stepSpan <= 0)
+        return;
+    for (const PendingForce& f : m_pending) {
+        const b2BodyId body = d->bodyFor(world, f.id, true, nullptr);
+        if (B2_IS_NULL(body))
+            continue;   // destroyed or no longer a physics body
+        const QPointF force = f.value / m_stepSpan;
+        if (f.torque)
+            b2Body_ApplyTorque(body, float(force.x()), true);
+        else
+            b2Body_ApplyForce(body, vec(force), f.at ? vec(*f.at) : b2Body_GetWorldCenterOfMass(body), true);
+    }
+}
+
+void PhysicsWorld::interpolate(GameWorld& world, double alpha)
+{
+    const double back = 1 - std::clamp(alpha, 0.0, 1.0);
+    for (auto& [id, b] : d->bodies) {
+        Entity* e = world.find(id);
+        if (!e)
+            continue;
+        if (b.last.kind == Kind::Static || e->x != b.last.x || e->y != b.last.y || e->rotation != b.last.rotation) {
+            e->drawOffset = {};   // not moved by physics, or a script put it somewhere: draw it there
+            e->drawRotationOffset = 0;
+            continue;
+        }
+        e->drawOffset = QPointF(b.prevX - e->x, b.prevY - e->y) * back;
+        e->drawRotationOffset = (b.prevRotation - e->rotation) * back;
+    }
+}
+
 void PhysicsWorld::writeBack(GameWorld& world)
 {
     // 5. Write the results back.
@@ -804,6 +870,9 @@ void PhysicsWorld::writeBack(GameWorld& world)
         if (b.last.kind == Kind::Static)
             continue;
         Entity* e = world.find(id);
+        b.prevX = b.last.x;
+        b.prevY = b.last.y;
+        b.prevRotation = b.last.rotation;
         const b2Vec2 p = b2Body_GetPosition(b.body);
         const b2Vec2 v = b2Body_GetLinearVelocity(b.body);
         const double angle = b2Rot_GetAngle(b2Body_GetRotation(b.body)) / Deg;
@@ -857,6 +926,164 @@ std::vector<PhysicsWorld::SensorEvent> PhysicsWorld::takeSensorEvents()
     return std::exchange(d->sensorEvents, {});
 }
 
+// ---------------------------------------------------------------- character mover
+
+namespace {
+
+constexpr float MoverSkin = 0.5f;   // pixels: surfaces this close count as touching (resting on the floor)
+
+bool moverIgnores(b2ShapeId shape, int self)
+{
+    return b2Shape_IsSensor(shape) || entityOf(b2Shape_GetBody(shape)) == self;
+}
+
+bool isOneWay(b2ShapeId shape)
+{
+    const auto* b = static_cast<const Body*>(b2Shape_GetUserData(shape));
+    return b && b->last.oneWay;
+}
+
+struct MoverContext
+{
+    int self = 0;
+    b2Vec2 delta{};                       // the whole move asked for
+    std::vector<b2CollisionPlane> planes;
+    std::vector<int> planeEntities;
+};
+
+// Collected by b2World_CollideMover: the surfaces the capsule (grown by the
+// skin) touches or overlaps. Offsets are put back to the real capsule, so a
+// surface within the skin is a plane with a small gap: it stops movement into
+// it, without pushing.
+bool collectPlane(b2ShapeId shape, const b2PlaneResult* result, void* context)
+{
+    auto* c = static_cast<MoverContext*>(context);
+    if (!result->hit || moverIgnores(shape, c->self))
+        return true;
+    b2Plane plane = result->plane;
+    plane.offset -= MoverSkin;
+    // One-way platforms: only their top, and only when not moving up through it.
+    if (isOneWay(shape)) {
+        const b2Vec2 up = upOf(shape);
+        if (b2Dot(plane.normal, up) < 0.5f || b2Dot(c->delta, up) > 0 || plane.offset > 4)
+            return true;
+    }
+    if (c->planes.size() < 32) {
+        c->planes.push_back({plane, FLT_MAX, 0, true});
+        c->planeEntities.push_back(entityOf(b2Shape_GetBody(shape)));
+    }
+    return true;
+}
+
+struct MoverCast
+{
+    int self = 0;
+    b2Vec2 translation{};
+    float fraction = 1;
+    b2Vec2 normal{};
+    int other = 0;
+};
+
+} // namespace
+
+PhysicsWorld::MoveResult PhysicsWorld::move(GameWorld& world, int id, QPointF delta)
+{
+    MoveResult r;
+    Entity* e = world.find(id);
+    if (!e || e->folder)
+        return r;
+    sync(world);   // bodies for entities spawned or moved this frame
+
+    // The capsule, in the entity's frame: along the hitbox's longer side.
+    const QPointF off = physics::hitboxOffset(*e);
+    const double hw = std::max(0.0, e->hitboxW) * e->w, hh = std::max(0.0, e->hitboxH) * e->h;
+    double radius = std::min(hw, hh) / 2;
+    QPointF c1 = off, c2 = off;
+    if (e->shape != EntityShape::Circle && hw > hh) {
+        c1 -= QPointF(hw / 2 - radius, 0);
+        c2 += QPointF(hw / 2 - radius, 0);
+    } else if (e->shape != EntityShape::Circle && hh > hw) {
+        c1 -= QPointF(0, hh / 2 - radius);
+        c2 += QPointF(0, hh / 2 - radius);
+    }
+    radius = std::max(0.5, radius);
+    if (e->rotation != 0) {
+        QTransform t;
+        t.rotate(e->rotation);
+        c1 = t.map(c1);
+        c2 = t.map(c2);
+    }
+    const b2Vec2 start = centreOf(*e);
+    const b2Vec2 target = b2Add(start, vec(delta));
+    b2Vec2 pos = start;
+
+    b2QueryFilter filter = b2DefaultQueryFilter();
+    filter.categoryBits = SolidBit;
+    filter.maskBits = SolidBit;
+    MoverContext ctx;
+    ctx.self = id;
+    ctx.delta = vec(delta);
+    auto note = [&r](b2Vec2 normal, int other) {
+        r.hit = true;
+        r.normal = QPointF(normal.x, normal.y);
+        r.other = other;
+        if (normal.y < -0.7f)       // y grows downwards: facing up = a floor
+            r.floor = true;
+        else if (normal.y > 0.7f)
+            r.ceiling = true;
+        else
+            r.wall = true;
+    };
+
+    for (int iteration = 0; iteration < 5; ++iteration) {
+        const b2Vec2 p1 = b2Add(pos, vec(c1)), p2 = b2Add(pos, vec(c2));
+        ctx.planes.clear();
+        ctx.planeEntities.clear();
+        const b2Capsule grown{p1, p2, float(radius) + MoverSkin};
+        b2World_CollideMover(d->world, &grown, filter, &collectPlane, &ctx);
+        const b2PlaneSolverResult solved = b2SolvePlanes(b2Sub(target, pos), ctx.planes.data(), int(ctx.planes.size()));
+        for (size_t i = 0; i < ctx.planes.size(); ++i)   // what it pushed against, or rests on and moves into
+            if (ctx.planes[i].push > 0 || b2Dot(ctx.planes[i].plane.normal, ctx.delta) < -0.001f)
+                note(ctx.planes[i].plane.normal, ctx.planeEntities[i]);
+
+        // Sweep along the solved move: stop at the first thing in the way
+        // (shapes it already overlaps are left to the planes).
+        MoverCast cast;
+        cast.self = id;
+        cast.translation = solved.translation;
+        if (b2LengthSquared(solved.translation) > 0) {
+            const b2Vec2 pts[2] = {p1, p2};
+            const b2ShapeProxy proxy = b2MakeProxy(pts, 2, float(radius));
+            b2World_CastShape(d->world, &proxy, solved.translation, filter,
+                              [](b2ShapeId shape, b2Vec2, b2Vec2 normal, float fraction, void* context) -> float {
+                auto* c = static_cast<MoverCast*>(context);
+                if (fraction <= 0 || moverIgnores(shape, c->self))
+                    return -1;
+                if (isOneWay(shape) && (b2Dot(normal, upOf(shape)) < 0.5f || b2Dot(c->translation, upOf(shape)) >= 0))
+                    return -1;
+                if (fraction < c->fraction) {
+                    c->fraction = fraction;
+                    c->normal = normal;
+                    c->other = entityOf(b2Shape_GetBody(shape));
+                }
+                return fraction;
+            }, &cast);
+        }
+        const b2Vec2 step = b2MulSV(cast.fraction, solved.translation);
+        pos = b2Add(pos, step);
+        if (cast.fraction < 1)
+            note(cast.normal, cast.other);
+        if (b2LengthSquared(step) < 0.01f * 0.01f || b2LengthSquared(b2Sub(target, pos)) < 0.01f * 0.01f)
+            break;
+    }
+
+    r.moved = QPointF(pos.x - start.x, pos.y - start.y);
+    e->x += r.moved.x();
+    e->y += r.moved.y();
+    e->onGround = r.floor;
+    return r;
+}
+
 // ---------------------------------------------------------------- raycasts
 
 std::vector<PhysicsWorld::RayHit> PhysicsWorld::raycast(GameWorld& world, QPointF from, QPointF to, const RayOptions& options)
@@ -867,7 +1094,8 @@ std::vector<PhysicsWorld::RayHit> PhysicsWorld::raycast(GameWorld& world, QPoint
         const RayOptions* options;
         b2Vec2 direction;
         std::vector<RayHit> hits;
-    } ctx{&options, b2Normalize(vec(to - from)), {}};
+        GameWorld* world;
+    } ctx{&options, b2Normalize(vec(to - from)), {}, &world};
     const b2Vec2 translation = vec(to - from);
     const float length = b2Length(translation);
     if (length <= 0)
@@ -879,6 +1107,8 @@ std::vector<PhysicsWorld::RayHit> PhysicsWorld::raycast(GameWorld& world, QPoint
         const int id = entityOf(b2Shape_GetBody(shape));
         if (!id || c->options->ignore.count(id) || (b2Shape_IsSensor(shape) && !c->options->sensors))
             return -1;   // skip it, keep going
+        if (const Entity* e = c->world->find(id); e && !e->canQuery)
+            return -1;
         // One-way platforms only stop rays coming at their top side.
         if (const auto* b = static_cast<const Body*>(b2Shape_GetUserData(shape)); b && b->last.oneWay
             && b2Dot(normal, upOf(shape)) < 0.5f)
@@ -951,7 +1181,7 @@ bool PhysicsWorld::applyForce(GameWorld& world, int id, QPointF force, std::opti
     const b2BodyId body = d->bodyFor(world, id, true, error);
     if (B2_IS_NULL(body))
         return false;
-    b2Body_ApplyForce(body, vec(force), at ? vec(*at) : b2Body_GetWorldCenterOfMass(body), true);
+    m_pending.push_back({id, force * m_frameTime, at, false});   // applied by the coming steps (applyPending)
     return true;
 }
 
@@ -979,7 +1209,7 @@ bool PhysicsWorld::applyTorque(GameWorld& world, int id, double torque, QString*
     const b2BodyId body = d->bodyFor(world, id, true, error);
     if (B2_IS_NULL(body))
         return false;
-    b2Body_ApplyTorque(body, float(torque), true);
+    m_pending.push_back({id, QPointF(torque * m_frameTime, 0), std::nullopt, true});
     return true;
 }
 
@@ -1065,7 +1295,7 @@ int PhysicsWorld::createJoint(GameWorld& world, JointKind kind, int a, int b, co
     }
 
     const int handle = d->nextJoint++;
-    d->joints[handle] = {joint, kind, a, b};
+    d->joints[handle] = {joint, kind, a, b, o.name};
     d->world_ = &world;
     return handle;
 }
@@ -1116,9 +1346,40 @@ std::vector<PhysicsWorld::JointInfo> PhysicsWorld::listJoints() const
             if (gone(j.a) || gone(j.b))
                 continue;
         }
-        out.push_back({handle, j.kind, j.a, j.b});
+        out.push_back({handle, j.kind, j.a, j.b, j.name});
     }
     return out;
+}
+
+bool PhysicsWorld::parseJointKind(const QString& name, JointKind* out)
+{
+    for (JointKind k : {JointKind::Hinge, JointKind::Rope, JointKind::Spring, JointKind::Weld})
+        if (name.compare(QLatin1String(jointKindName(k)), Qt::CaseInsensitive) == 0) {
+            *out = k;
+            return true;
+        }
+    return false;
+}
+
+QString PhysicsWorld::jointName(int joint) const
+{
+    auto it = d->joints.find(joint);
+    return it == d->joints.end() ? QString() : it->second.name;
+}
+
+void PhysicsWorld::setJointName(int joint, const QString& name)
+{
+    auto it = d->joints.find(joint);
+    if (it != d->joints.end())
+        it->second.name = name;
+}
+
+int PhysicsWorld::findJoint(const QString& name) const
+{
+    for (const JointInfo& j : listJoints())
+        if (j.name == name)
+            return j.handle;
+    return 0;
 }
 
 const char* PhysicsWorld::jointKindName(JointKind kind)

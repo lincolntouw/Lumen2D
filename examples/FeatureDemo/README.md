@@ -31,8 +31,11 @@ Collect the coins, dodge the red spinner and reach the green goal.
 | Rotation, `lockRotation` | crates and the pink ball tumble; the player has `lockRotation` |
 | `bounciness` | the pink Ball, and the blue Bounce Pad (above 1: launches you) |
 | `Joint.hinge`, `Joint.rope` | the Seesaw, and the Wrecking Ball swinging on a rope (`scripts/main.luau`) |
-| `applyImpulse`, `onCollide` | E pushes everything near you away; hard hits shake the camera, the ball changes colour |
-| `onTouch` / `onTouchEnd` | coins (`scripts/coins.luau`), goal (`scripts/main.luau`) |
+| `applyImpulse`, `collided` | E pushes everything near you away; hard hits shake the camera, the ball changes colour and thuds |
+| `touched` / `touchEnded` | coins (`scripts/coins.luau`), goal (`scripts/main.luau`) |
+| Signals: `connect`, `once` | every event: `game.updated`, `player.touched`, `window.closed`, ... |
+| `input.keyPressed`, `input.mousePressed` | the key table and clicks in `scripts/main.luau` |
+| `Sound.new`, `Sound.play` | the coin pickup and the ball's bounces (`assets/*.wav`) |
 | `entity:overlaps` (rotated) | the spinner in `scripts/main.luau` |
 | `world.query`, `entity:overlapping` | clicking and Q in `scripts/main.luau` |
 | `camera` | follow, bounds, zoom, shake, `screenToWorld` (the HUD) |

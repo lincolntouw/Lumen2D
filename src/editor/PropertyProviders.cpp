@@ -143,6 +143,26 @@ void projectGroup(const QString& dir, QList<PropertyGroup>& out)
                   [dir](const QString& v, PropertyEditResult& r) {
         return editProject(dir, r, [&](Project& p) { p.antialiasing = v == "true"; return true; });
     });
+    // Frames per second (physics stays at 60 Hz). Type any number, or pick one.
+    g.addChoice("Frame rate (fps)", p.frameRate == 0 ? QString("Monitor") : QString::number(p.frameRate),
+                {"30", "60", "120", "144", "240", "Monitor"}, [dir](const QString& v, PropertyEditResult& r) {
+        const QString t = v.trimmed();
+        int fps = 0;
+        if (t.compare("Monitor", Qt::CaseInsensitive) != 0) {
+            bool ok = false;
+            fps = t.toInt(&ok);
+            if (!ok || fps < 10 || fps > 1000) {
+                r.error = "A frame rate from 10 to 1000, or Monitor (the screen's refresh rate)";
+                return false;
+            }
+        }
+        return editProject(dir, r, [&](Project& p) { p.frameRate = fps; return true; });
+    }, true);
+    // Top-down / 2.5D drawing: lower entities in front. Scripts: world.setYSort.
+    g.addEditable("Y-sort (top-down / 2.5D)", p.ySort ? "true" : "false", PropertyRow::Bool,
+                  [dir](const QString& v, PropertyEditResult& r) {
+        return editProject(dir, r, [&](Project& p) { p.ySort = v == "true"; return true; });
+    });
     // Clean-up of bodies that fell out of the level. The height shows once it's on.
     g.addEditable("Destroy fallen entities", p.destroyFallen ? "true" : "false", PropertyRow::Bool,
                   [dir](const QString& v, PropertyEditResult& r) {

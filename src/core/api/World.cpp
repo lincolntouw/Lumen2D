@@ -3,6 +3,7 @@
 #include "core/api/ApiCommon.h"
 
 #include "core/GameSession.h"
+#include "core/LogBus.h"
 #include "core/PhysicsWorld.h"
 
 #include "core/Physics.h"
@@ -213,6 +214,20 @@ int worldGetFallenHeight(lua_State* L)
     return 1;
 }
 
+// world.setYSort(on): top-down / 2.5D drawing, lower entities in front (same z).
+int worldSetYSort(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    world(L).ySort = lua_toboolean(L, 1);
+    return 0;
+}
+
+int worldGetYSort(lua_State* L)
+{
+    lua_pushboolean(L, world(L).ySort);
+    return 1;
+}
+
 int worldGetGravity(lua_State* L)
 {
     lua_pushnumber(L, world(L).gravity.x());
@@ -228,13 +243,15 @@ int worldDestroy(lua_State* L)
 
 int worldClear(lua_State* L)
 {
-    const auto fallen = world(L).fallenHeight;   // a project setting: survives clearing
+    const auto fallen = world(L).fallenHeight;   // project settings: survive clearing
+    const bool ySort = world(L).ySort;
     world(L).clear();
     world(L).fallenHeight = fallen;
+    world(L).ySort = ySort;
     return 0;
 }
 
-// world.loadScene("scenes/level1.scene") -> {Entity}
+// world.loadScene("scenes/level1.scene") -> {Entity}, {Joint}
 int worldLoadScene(lua_State* L)
 {
     const QString rel = checkQString(L, 1);
@@ -243,22 +260,20 @@ int worldLoadScene(lua_State* L)
     if (!Scene::load(QDir(runtime(L)->projectRoot()).filePath(rel), &scene, &error))
         luaL_error(L, "%s", error.toUtf8().constData());
 
-    // Tree order: a parent is always spawned before its children.
-    std::map<int, int> worldId;   // scene id -> world id
-    lua_createtable(L, int(scene.entities.size()), 0);
-    int i = 1;
-    for (const Entity& props : scene.entities) {
-        Entity& e = world(L).spawn();
-        const int id = e.id;
-        worldId[props.id] = id;
-        e = props;
-        e.id = id;
-        auto parent = worldId.find(props.parent);
-        e.parent = parent == worldId.end() ? 0 : parent->second;
-        pushEntity(L, id);
-        lua_rawseti(L, -2, i++);
+    const SpawnedScene spawned = scene.spawnInto(world(L), runtime(L)->session()->physics());
+    for (const QString& e : spawned.errors)
+        log().warning(e);
+    lua_createtable(L, int(spawned.entities.size()), 0);
+    for (size_t i = 0; i < spawned.entities.size(); ++i) {
+        pushEntity(L, spawned.entities[i]);
+        lua_rawseti(L, -2, int(i) + 1);
     }
-    return 1;
+    lua_createtable(L, int(spawned.joints.size()), 0);
+    for (size_t i = 0; i < spawned.joints.size(); ++i) {
+        pushJointHandle(L, spawned.joints[i]);
+        lua_rawseti(L, -2, int(i) + 1);
+    }
+    return 2;
 }
 
 } // namespace
@@ -395,6 +410,8 @@ void registerWorld(lua_State* L)
         {"findTagged", worldFindTagged},
         {"setFallenHeight", worldSetFallenHeight},
         {"getFallenHeight", worldGetFallenHeight},
+        {"setYSort", worldSetYSort},
+        {"getYSort", worldGetYSort},
         {"findFirstTagged", worldFindFirstTagged},
         {"burst", worldBurst},
         {"raycastAll", worldRaycastAll},

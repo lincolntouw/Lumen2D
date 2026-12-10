@@ -43,6 +43,17 @@ public:
 
     // Mirror entities -> bodies, simulate dt seconds, write the results back.
     void step(GameWorld& world, double dt);
+    // Drawing between fixed steps: sets each moving body's Entity::drawOffset
+    // so it's drawn `alpha` (0..1) of the way from its previous step to its
+    // last one. Bodies a script moved since are drawn where they are.
+    void interpolate(GameWorld& world, double alpha);
+    // applyForce / applyTorque are "for this frame". They're collected (force x
+    // frame time) and spread evenly over the physics steps that follow, so the
+    // push is the same at any frame rate: GameSession says how long the coming
+    // steps of this frame are (setFrameTime / setStepSpan) and clears them after.
+    void setFrameTime(double dt) { m_frameTime = dt; }
+    void setStepSpan(double seconds) { m_stepSpan = seconds; }
+    void clearPendingForces() { m_pending.clear(); }
     // Just the first part: bodies for new / changed entities (raycasts use it).
     void sync(GameWorld& world);
 
@@ -65,6 +76,24 @@ public:
     std::vector<RayHit> raycast(GameWorld& world, QPointF from, QPointF to, const RayOptions& options);
 
     // A collision that started this step, faster than a light touch.
+    // Kinematic character movement (entity:move): moves the entity by `delta`
+    // pixels, sliding along solid things instead of going into them, like a
+    // player walking along a wall. The entity is treated as a capsule (a box
+    // with round ends) fitted to its hitbox; it needs no physics of its own.
+    // Solid entities (and one-way platforms, from above) block it; sensors,
+    // non-solid bodies and the entity itself don't.
+    struct MoveResult
+    {
+        QPointF moved;            // how far it actually went
+        bool hit = false;         // something blocked part of the move
+        bool floor = false;       // ... from below (a surface facing up): standing on it
+        bool ceiling = false;     // ... from above
+        bool wall = false;        // ... from the side
+        QPointF normal;           // the last blocking surface's direction (unit), or 0,0
+        int other = 0;            // the entity it ran into last
+    };
+    MoveResult move(GameWorld& world, int id, QPointF delta);
+
     struct Hit
     {
         int a = 0, b = 0;        // entity ids
@@ -102,6 +131,7 @@ public:
         std::optional<double> maxTorque;    // hinge motor strength
         std::optional<double> minAngle, maxAngle;   // hinge limits, degrees
         bool collide = false;            // can the two connected entities collide?
+        QString name;                    // for Joint.find / the Live Explorer ("" = none)
     };
     int createJoint(GameWorld& world, JointKind kind, int a, int b, const JointOptions& options, QString* error);
     bool jointAlive(int joint) const;
@@ -116,9 +146,13 @@ public:
     // For the debug overlay (demo builds, Ctrl+3).
     // Every joint still working (both entities alive, with bodies), in the
     // order they were made: for the Live Explorer.
-    struct JointInfo { int handle = 0; JointKind kind = JointKind::Weld; int a = 0, b = 0; };
+    struct JointInfo { int handle = 0; JointKind kind = JointKind::Weld; int a = 0, b = 0; QString name; };
     std::vector<JointInfo> listJoints() const;
     static const char* jointKindName(JointKind kind);   // "hinge", "rope"...
+    static bool parseJointKind(const QString& name, JointKind* out);
+    QString jointName(int joint) const;
+    void setJointName(int joint, const QString& name);
+    int findJoint(const QString& name) const;   // a working joint with this name, or 0
 
     struct DebugJoint { JointKind kind; QPointF a, b; };   // world anchor points
     std::vector<DebugJoint> debugJoints() const;
@@ -133,6 +167,10 @@ public:
 
 private:
     void writeBack(GameWorld& world);
+    double m_frameTime = 1.0 / 60, m_stepSpan = 1.0 / 60;
+    struct PendingForce { int id; QPointF value; std::optional<QPointF> at; bool torque; };   // value: force x seconds
+    std::vector<PendingForce> m_pending;
+    void applyPending(GameWorld& world);
     struct Impl;
     std::unique_ptr<Impl> d;
 };

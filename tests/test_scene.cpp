@@ -9,6 +9,7 @@
 
 #include "core/EntityProperties.h"
 #include "core/Scene.h"
+#include "core/Physics.h"
 
 #include <QApplication>
 #include <QJsonArray>
@@ -228,6 +229,10 @@ private slots:
         QVERIFY(!p.destroyFallen);   // off unless turned on
         p.destroyFallen = true;
         p.fallenHeight = 1234;
+        QVERIFY(!p.ySort);
+        p.ySort = true;
+        QCOMPARE(p.frameRate, 60);
+        p.frameRate = 144;
         QVERIFY2(p.save(&error), qPrintable(error));
 
         Project back;
@@ -238,8 +243,45 @@ private slots:
         QVERIFY(!back.antialiasing);
         QVERIFY(back.destroyFallen);
         QCOMPARE(back.fallenHeight, 1234.0);
+        QVERIFY(back.ySort);
+        QCOMPARE(back.frameRate, 144);
         QCOMPARE(back.mainScript, "scripts/main.luau");
         QCOMPARE(QDir(back.rootDir), QDir(dir));
+    }
+
+    void ySortAndHitbox()
+    {
+        // Y-sort: same z by bottom edge; z still wins; HUD keeps spawn order.
+        GameWorld w;
+        Entity& tall = w.spawn();  tall.name = "Tall";  tall.y = 0;   tall.h = 200;   // bottom 200
+        Entity& low = w.spawn();   low.name = "Low";    low.y = 150;  low.h = 20;     // bottom 170
+        Entity& ground = w.spawn(); ground.name = "Ground"; ground.z = -1; ground.y = 500;
+        auto names = [&] {
+            QStringList out;
+            for (const Entity* e : w.drawOrder())
+                out << e->name;
+            return out;
+        };
+        QCOMPARE(names(), QStringList({"Ground", "Tall", "Low"}));
+        w.ySort = true;
+        QCOMPARE(names(), QStringList({"Ground", "Low", "Tall"}));
+
+        // Hitboxes: fractions of the box; overlaps and queries use them.
+        Entity tree;
+        tree.x = 100; tree.y = 100; tree.w = 60; tree.h = 100;
+        QVERIFY(!physics::hasHitbox(tree));
+        tree.hitboxX = 0.25; tree.hitboxY = 0.8; tree.hitboxW = 0.5; tree.hitboxH = 0.2;
+        QVERIFY(physics::hasHitbox(tree));
+        QCOMPARE(physics::hitboxRect(tree), QRectF(115, 180, 30, 20));
+        QCOMPARE(physics::hitboxOffset(tree), QPointF(0, 40));
+        Entity canopy;   // overlaps the picture's top, not the trunk
+        canopy.x = 110; canopy.y = 110; canopy.w = 20; canopy.h = 20;
+        QVERIFY(!physics::overlaps(tree, canopy));
+        canopy.y = 185;
+        QVERIFY(physics::overlaps(tree, canopy));
+        // Saved only when not the default.
+        QVERIFY(findEntityProperty("hitboxW")->isDefault(Entity()));
+        QVERIFY(!findEntityProperty("hitboxW")->isDefault(tree));
     }
 
     void classes()
@@ -265,6 +307,57 @@ private slots:
                 QVERIFY(!p.in(EntityProperty::Editor));
                 QVERIFY(!p.in(EntityProperty::Live));
             }
+    }
+
+    void sceneJointsFile()
+    {
+        // Joints point at entities by file order, nested children included.
+        Scene s;
+        Entity a; a.id = 1; a.name = "A"; a.x = 0; a.y = 0; a.w = 20; a.h = 20;
+        Entity folder; folder.id = 2; folder.name = "F"; folder.folder = true; folder.w = folder.h = 0;
+        Entity c; c.id = 3; c.name = "C"; c.parent = 2; c.x = 100; c.w = 10; c.h = 10;
+        Entity d; d.id = 4; d.name = "D"; d.x = 300; d.w = 10; d.h = 10;
+        s.entities = {a, folder, c, d};
+        s.normalize();
+        SceneJoint hinge;
+        hinge.id = 1; hinge.name = "Pin"; hinge.a = 3; hinge.b = 0;
+        hinge.anchorA = QPointF(0, -5);
+        hinge.motor = true; hinge.motorSpeed = -45; hinge.limit = true; hinge.minAngle = -10; hinge.maxAngle = 30;
+        SceneJoint rope;
+        rope.id = 2; rope.name = "Rope"; rope.kind = PhysicsWorld::JointKind::Spring; rope.a = 1; rope.b = 4;
+        rope.anchorB = QPointF(2, 3); rope.length = 50; rope.stiffness = 7; rope.collide = true;
+        SceneJoint broken;   // its entity is missing: dropped
+        broken.id = 3; broken.a = 99;
+        s.joints = {hinge, rope, broken};
+        s.dropBrokenJoints();
+        QCOMPARE(int(s.joints.size()), 2);
+        QCOMPARE(s.jointPointA(hinge), QPointF(105, 0));
+        QCOMPARE(s.jointPointB(rope), QPointF(307, 8));
+
+        QTemporaryDir dir;
+        const QString path = dir.filePath("j.scene");
+        QString error;
+        QVERIFY2(s.save(path, &error), qPrintable(error));
+        Scene back;
+        QVERIFY2(Scene::load(path, &back, &error), qPrintable(error));
+        QCOMPARE(int(back.joints.size()), 2);
+        const SceneJoint& h = back.joints[0];
+        auto name = [&](int id) { return back.entities[size_t(back.indexOf(id))].name; };
+        QCOMPARE(h.name, "Pin");
+        QCOMPARE(name(h.a), "C");
+        QCOMPARE(h.b, 0);
+        QCOMPARE(h.anchorA, QPointF(0, -5));
+        QVERIFY(h.motor && h.limit);
+        QCOMPARE(h.motorSpeed, -45.0);
+        QCOMPARE(h.maxAngle, 30.0);
+        const SceneJoint& r = back.joints[1];
+        QCOMPARE(r.kind, PhysicsWorld::JointKind::Spring);
+        QCOMPARE(name(r.a), "A");
+        QCOMPARE(name(r.b), "D");
+        QCOMPARE(r.anchorB, QPointF(2, 3));
+        QCOMPARE(r.length, 50.0);
+        QCOMPARE(r.stiffness, 7.0);
+        QVERIFY(r.collide);
     }
 
     void tags()

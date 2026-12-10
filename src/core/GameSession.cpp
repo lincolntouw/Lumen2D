@@ -1,11 +1,14 @@
 #include "core/GameSession.h"
 
+#include "core/Audio.h"
 #include "core/LogBus.h"
 #include "core/LuauRuntime.h"
 #include "core/PhysicsWorld.h"
 #include "core/Scene.h"
 
 #include <QEvent>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QRandomGenerator>
 #include <QResizeEvent>
 
@@ -19,7 +22,7 @@ GameSession::GameSession(QObject* parent)
     , m_physics(std::make_unique<PhysicsWorld>())
 {
     m_timer.setTimerType(Qt::PreciseTimer);
-    m_timer.setInterval(16);
+    m_timer.setSingleShot(true);   // scheduleFrame aims each one at the next frame's deadline
     connect(&m_timer, &QTimer::timeout, this, &GameSession::onFrame);
 }
 
@@ -33,13 +36,20 @@ bool GameSession::start(const Project& project)
     m_world.clear();
     m_world.background = project.background;
     m_world.antialiasing = project.antialiasing;
+    m_world.ySort = project.ySort;
     if (project.destroyFallen)
         m_world.fallenHeight = project.fallenHeight;
     m_physics = std::make_unique<PhysicsWorld>();   // a fresh simulation for every play
+    // Sound: silent for tests and LUMEN_NO_AUDIO=1 (sounds still play, unheard).
+    m_audio = std::make_shared<AudioMixer>(!qEnvironmentVariableIsSet("LUMEN_NO_AUDIO"));
     m_input.clear();
+    m_input.events.clear();
+    m_input.endFrame();
     m_elapsed = 0;
     m_fps = 0;
     m_paused = false;
+    m_frameRate = project.frameRate;
+    m_physicsTime = 0;
 
     // The game's own window (game.window).
     closeOwnedWindows();
@@ -56,21 +66,22 @@ bool GameSession::start(const Project& project)
     m_running = true;
     m_clock.start();
     m_lastFrameNs = m_clock.nsecsElapsed();
+    m_nextFrameNs = m_lastFrameNs;
     if (!m_manualStepping)
-        m_timer.start();
+        scheduleFrame();
     emit started();
 
     if (!project.startScene.isEmpty()) {
         Scene scene;
         QString error;
         if (Scene::load(project.absolute(project.startScene), &scene, &error)) {
-            for (const Entity& props : scene.entities) {
-                Entity& e = m_world.spawn();
-                const int id = e.id;
-                e = props;
-                e.id = id;
-            }
-            log().system(QStringLiteral("Loaded scene %1 (%2 entities)").arg(project.startScene).arg(scene.entities.size()));
+            const SpawnedScene spawned = scene.spawnInto(m_world, *m_physics);
+            for (const QString& e : spawned.errors)
+                log().warning(e);
+            log().system(spawned.joints.empty()
+                             ? QStringLiteral("Loaded scene %1 (%2 entities)").arg(project.startScene).arg(spawned.entities.size())
+                             : QStringLiteral("Loaded scene %1 (%2 entities, %3 joints)")
+                                   .arg(project.startScene).arg(spawned.entities.size()).arg(spawned.joints.size()));
         } else {
             log().error(error);
         }
@@ -90,6 +101,7 @@ void GameSession::stop()
     m_timer.stop();
     deleteWidgets();   // first: their signals call into the runtime
     m_runtime.reset();
+    m_audio.reset();   // after the runtime: its Sound values let go of their voices
     closeOwnedWindows();
     if (m_hostWindow)
         m_hostWindow->removeEventFilter(this);
@@ -97,6 +109,8 @@ void GameSession::stop()
     m_world.background = m_project.background;
     m_world.antialiasing = m_project.antialiasing;
     m_input.clear();
+    m_input.events.clear();
+    m_input.endFrame();
     m_running = false;
     m_paused = false;
     emit stopped();
@@ -123,12 +137,50 @@ void GameSession::setPaused(bool paused)
     if (!m_running || paused == m_paused)
         return;
     m_paused = paused;
+    if (m_audio)
+        m_audio->setPaused(paused);
     m_lastFrameNs = m_clock.nsecsElapsed();   // don't jump time on resume
     log().system(paused ? "Paused" : "Resumed");
 }
 
+double GameSession::targetFrameRate() const
+{
+    if (m_frameRate > 0)
+        return m_frameRate;
+    const QScreen* screen = QGuiApplication::primaryScreen();
+    const double hz = screen ? screen->refreshRate() : 60;
+    return hz >= 10 ? hz : 60;
+}
+
+void GameSession::setFrameRate(int fps)
+{
+    m_frameRate = fps <= 0 ? 0 : std::clamp(fps, 10, 1000);
+    m_nextFrameNs = m_clock.isValid() ? m_clock.nsecsElapsed() : 0;   // the new pace starts now
+}
+
+// Frames are aimed at deadlines (one every 1/frameRate s), not a fixed timer
+// interval: timers only count whole milliseconds, which would make 60 fps
+// 62.5 and 144 fps 142.
+void GameSession::scheduleFrame()
+{
+    if (!m_running || m_manualStepping)
+        return;
+    const qint64 period = qint64(1e9 / targetFrameRate());
+    const qint64 now = m_clock.nsecsElapsed();
+    m_nextFrameNs += period;
+    if (m_nextFrameNs < now - period)
+        m_nextFrameNs = now;   // fell behind (a slow frame): don't rush to catch up
+    m_timer.start(int(std::max<qint64>(0, (m_nextFrameNs - now) / 1000000)));
+}
+
 void GameSession::onFrame()
 {
+    if (!m_running)
+        return;
+    if (m_clock.nsecsElapsed() < m_nextFrameNs - 200000) {   // woke early (the timer rounds): wait the rest
+        m_timer.start(0);
+        return;
+    }
     const qint64 now = m_clock.nsecsElapsed();
     const double realDt = (now - m_lastFrameNs) / 1e9;
     m_lastFrameNs = now;
@@ -138,11 +190,13 @@ void GameSession::onFrame()
 
     if (m_paused) {
         emit ticked(0);
+        scheduleFrame();
         return;
     }
 
     // Clamp so a long hitch (e.g. dragging the window) doesn't teleport things.
     advance(std::min(realDt, 0.1));
+    scheduleFrame();
 }
 
 void GameSession::advance(double dt)
@@ -150,16 +204,50 @@ void GameSession::advance(double dt)
     if (!m_running)
         return;
     m_elapsed += dt;
+    m_physics->setFrameTime(dt);   // applyForce: force x this frame's time
+    if (m_runtime)
+        m_runtime->dispatchInput(m_input.takeEvents());   // input.keyPressed, ...
+    if (!m_running)
+        return;
     if (m_runtime)
         m_runtime->update(dt);
-    m_physics->step(m_world, dt);
-    if (m_runtime) {
-        m_runtime->dispatchCollisions(m_physics->takeHits());
-        m_runtime->dispatchSensorEvents(m_physics->takeSensorEvents());
-        m_runtime->dispatchTouches();
+    m_world.animate(dt);
+
+    // Physics: whole fixed steps for the time that has passed (the same
+    // simulation at any frame rate); the rest waits for the next frame.
+    m_physicsTime += dt;
+    const int due = std::min(8, int(std::floor((m_physicsTime + 1e-9) / PhysicsStep)));
+    m_physics->setStepSpan(due * PhysicsStep);   // this frame's forces are spread over these steps
+    int steps = 0;
+    while (m_physicsTime >= PhysicsStep - 1e-9 && m_running) {
+        m_physicsTime -= PhysicsStep;
+        m_physics->step(m_world, PhysicsStep);
+        if (m_runtime) {
+            m_runtime->dispatchCollisions(m_physics->takeHits());
+            m_runtime->dispatchSensorEvents(m_physics->takeSensorEvents());
+        }
+        if (++steps == 8) {   // can't keep up: drop the rest rather than fall further behind
+            m_physicsTime = 0;
+            break;
+        }
     }
+    m_physicsTime = std::max(0.0, m_physicsTime);
+    if (steps > 0)
+        m_physics->clearPendingForces();
+    if (!m_running)
+        return;
+    if (steps == 0)
+        m_physics->sync(m_world);   // new entities and script changes, without stepping
+    m_physics->interpolate(m_world, m_physicsTime / PhysicsStep);
+    if (m_runtime)
+        m_runtime->dispatchTouches();
     m_world.destroyFallen();
     m_world.particles.update(dt, m_world.gravity);
+    if (m_audio && !m_audio->hasOutput())
+        m_audio->advanceSilently(dt);
+    if (m_runtime)
+        m_runtime->dispatchSoundEvents();   // sound.ended
+    m_input.endFrame();   // wasKeyPressed & co. are for one frame
     updateCamera(dt);
     emit ticked(dt);
 }
@@ -173,7 +261,7 @@ void GameSession::updateCamera(double dt)
     // Follow: keep the target's centre (plus offset) in the middle of the view.
     if (rig.targetId != 0) {
         if (const Entity* t = m_world.find(rig.targetId)) {
-            const QPointF desired = QPointF(t->x + t->w / 2, t->y + t->h / 2) + rig.offset
+            const QPointF desired = QPointF(t->x + t->w / 2, t->y + t->h / 2) + t->drawOffset + rig.offset
                                     - QPointF(view.width() / 2, view.height() / 2);
             if (rig.snapNext || rig.smoothing <= 0) {
                 m_world.camera = desired;

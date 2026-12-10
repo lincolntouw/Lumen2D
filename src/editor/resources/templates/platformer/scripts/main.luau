@@ -1,5 +1,6 @@
 -- main.luau: a small platformer. Run and jump to collect every coin.
 --   Arrows / A D: run    Space / Up / W: jump    R: back to the start
+--   M: sound on / off
 -- Press F5 in Studio to play. The full API is in docs/SCRIPTING_API.md.
 
 local Level = require("scripts/level")
@@ -45,11 +46,18 @@ local function updateHud()
 end
 updateHud()
 
-player:onTouch(function(other)
+-- Sounds: load them once, play them as often as you like.
+local jumpSound = Sound.new("assets/jump.wav", { volume = 0.5 })
+local coinSound = Sound.new("assets/coin.wav", { volume = 0.6 })
+
+-- player.touched is a Signal: it fires with the entity the player touched.
+player.touched:connect(function(other)
     if other.name == "Coin" then
         other:destroy()
         coins += 1
         updateHud()
+        coinSound.speed = 1 + coins * 0.05   -- a little higher for every coin
+        coinSound:play()
         camera.shake(3, 0.12)
         if coins == total then
             hud.text = "All coins!"
@@ -58,7 +66,21 @@ player:onTouch(function(other)
     end
 end)
 
-game.onUpdate(function(dt)
+local function backToStart()
+    player.x, player.y = START_X, START_Y
+    player.vx, player.vy = 0, 0
+end
+
+-- One-off key presses are events: input.keyPressed fires with the key's name.
+input.keyPressed:connect(function(key)
+    if key == "R" then
+        backToStart()
+    elseif key == "M" then
+        Sound.setMasterVolume(Sound.getMasterVolume() > 0 and 0 or 1)
+    end
+end)
+
+game.updated:connect(function(dt)
     local dir = 0
     if input.isKeyDown("Left") or input.isKeyDown("A") then dir -= 1 end
     if input.isKeyDown("Right") or input.isKeyDown("D") then dir += 1 end
@@ -67,12 +89,12 @@ game.onUpdate(function(dt)
     local jump = input.isKeyDown("Space") or input.isKeyDown("Up") or input.isKeyDown("W")
     if jump and player.onGround then
         player.vy = -JUMP_SPEED   -- negative is up
+        jumpSound:play()
     end
 
-    -- Fell off the level, or pressed R: back to the start.
-    if player.y > LEVEL_H + 200 or input.isKeyDown("R") then
-        player.x, player.y = START_X, START_Y
-        player.vx, player.vy = 0, 0
+    -- Fell off the level: back to the start.
+    if player.y > LEVEL_H + 200 then
+        backToStart()
     end
 
     -- Coins bob up and down.

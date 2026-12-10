@@ -28,7 +28,15 @@ QPolygonF polygonHull(const Entity& e);
 
 double circleRadius(const Entity& e);   // min(w, h) / 2
 
-// True if the two entities' (rotated) boxes overlap. Boxes that only share an
+// Hitboxes (Entity::hitboxX...): the part of the box that collides.
+bool hasHitbox(const Entity& e);          // anything but the whole box
+QRectF hitboxRect(const Entity& e);       // in the world, not rotated
+QPointF hitboxOffset(const Entity& e);    // its centre minus the box centre, in the entity's frame
+// Like localOutline, for the hitbox (offset included): what collides.
+QPolygonF hitboxOutline(const Entity& e, int circleSegments = 32);
+double hitboxRadius(const Entity& e);     // circle: min(hitbox w, h) / 2
+
+// True if the two entities' (rotated) hitboxes overlap. Boxes that only share an
 // edge don't overlap unless `inflate` > 0.
 bool overlaps(const Entity& a, const Entity& b, double inflate = 0);
 

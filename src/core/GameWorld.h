@@ -32,6 +32,17 @@ enum class TextAlign { Start = 0, Center = 1, End = 2 };
 // Enum.Shape in scripts. The box (x, y, w, h) is always the bounding box.
 enum class EntityShape { Box = 0, Circle = 1, Polygon = 2 };
 
+// A spritesheet animation playing on an entity (entity:playAnimation). Runtime
+// only: never saved. GameWorld::animate moves it on every frame.
+struct SpriteAnimation
+{
+    QList<int> frames;       // frame numbers (1 = the sheet's top-left cell), in order
+    double fps = 10;
+    bool loop = true;
+    bool playing = false;
+    double time = 0;         // seconds since it started
+};
+
 // Horizontal names: "left", "center", "right"; vertical: "top", "center", "bottom".
 QString textAlignName(TextAlign a, bool horizontal);
 // Parses those names ("centre" and "middle" work too). False if `name` isn't one.
@@ -47,6 +58,18 @@ struct Entity
     double rotation = 0;          // degrees, clockwise, around the centre
     QColor color = QColor("#4fc3f7");
     QString image;                // optional, path relative to the project folder
+    // Spritesheets: the image is a grid of sheetColumns x sheetRows frames
+    // (cells), numbered 1, 2, ... left to right, then top to bottom; only
+    // `frame` is drawn. 1 x 1 = the whole image.
+    int sheetColumns = 1, sheetRows = 1;
+    int frame = 1;
+    bool flipX = false, flipY = false;   // mirror the image (a character facing left)
+    SpriteAnimation animation;           // entity:playAnimation
+    // Set by the engine: physics steps at a fixed 60 Hz, so at higher frame
+    // rates a body is drawn between its last two steps: at x/y/rotation plus
+    // these. Only for drawing (GameView) and the camera; 0 for everything else.
+    QPointF drawOffset;
+    double drawRotationOffset = 0;
     QString text;                 // optional label drawn in the box
     bool visible = true;
     bool screenSpace = false;     // fixed to the screen: x/y are window pixels; camera, zoom and shake don't move it (HUD)
@@ -83,7 +106,16 @@ struct Entity
     double angularVelocity = 0;   // degrees per second, clockwise
     bool lockRotation = false;    // physics never rotates it (players)
     bool oneWay = false;          // solid only from above (its top side): jump up through, land on it
+    double drag = 0;              // slows a moving body down by itself (top-down games: friction with the floor)
+    // Hitbox: the part of the box that collides (physics, onTouch, overlaps,
+    // raycasts, entity:move), as fractions of the box: 0,0 = top-left, 1,1 =
+    // bottom-right. Default: all of it. A tree's trunk: 0.4, 0.85, 0.2, 0.15.
+    double hitboxX = 0, hitboxY = 0, hitboxW = 1, hitboxH = 1;
     bool sensor = false;          // never blocks or pushes anything, but still detects (onTouch, world.query)
+    // Found by world.query, entity:overlapping, onTouch and raycasts. Turn it
+    // off for things that are only there to look at (ground tiles, decoration):
+    // queries skip them, and get faster with thousands of them around.
+    bool canQuery = true;
     bool onGround = false;        // set by the engine: standing on something solid
 
     // Hierarchy. Positions are always world positions: a parent doesn't move
@@ -117,6 +149,7 @@ public:
     Entity* findByName(const QString& name);
     bool destroy(int id);                                 // and its descendants
     int destroyFallen();                                  // bodies below fallenHeight; returns how many
+    void animate(double dt);                              // moves playing spritesheet animations on
     std::vector<const Entity*> children(int id) const;    // spawn order
     bool isAncestor(int ancestor, int id) const;          // is ncestor above id?
     // Re-parents id under parent (0 = none). False if that would make a loop.
@@ -124,10 +157,13 @@ public:
     void clear();
 
     const std::map<int, Entity>& entities() const { return m_entities; }
-    std::vector<const Entity*> drawOrder() const;   // sorted by z, then spawn order
+    std::vector<const Entity*> drawOrder() const;   // sorted by z, then (ySort) bottom edge, then spawn order
 
     QColor background = QColor("#1e1e24");
     bool antialiasing = true;   // project setting / game.window.antialiasing (EntityPainter: setEntityRenderHints)
+    // Y-sort (2.5D / top-down): entities with the same z are drawn by their
+    // bottom edge, lower ones in front, so you can walk behind a tree.
+    bool ySort = false;
     QPointF camera;          // world position shown at the top-left of the view
     double zoom = 1.0;
     CameraRig cameraRig;

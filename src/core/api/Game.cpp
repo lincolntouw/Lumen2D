@@ -266,16 +266,45 @@ int gameLoad(lua_State* L)
 
 // ---- frame loop, time, screen ----
 
+// game.onUpdate(fn) -> Connection: the older way to write game.updated:connect(fn).
 int gameOnUpdate(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TFUNCTION);
-    runtime(L)->addUpdateCallback(lua_ref(L, 1));
-    return 0;
+    return connectSignal(L, runtime(L)->signalFor(SignalOwner::Game, 0, SignalEvent::Updated), 1);
 }
 
 int gameTime(lua_State* L)
 {
     lua_pushnumber(L, runtime(L)->session()->elapsed());
+    return 1;
+}
+
+// game.setFrameRate(fps?): frames per second to aim for; nil or 0 = the
+// monitor's refresh rate. Physics stays at 60 Hz.
+int gameSetFrameRate(lua_State* L)
+{
+    int fps = 0;
+    if (!lua_isnoneornil(L, 1)) {
+        const double v = luaL_checknumber(L, 1);
+        if (v != 0 && !(v >= 10 && v <= 1000))
+            luaL_error(L, "setFrameRate: from 10 to 1000 frames per second, or 0 / nil for the monitor's rate (got %f)", v);
+        fps = int(std::lround(v));
+    }
+    runtime(L)->session()->setFrameRate(fps);
+    return 0;
+}
+
+// game.getFrameRate() -> the frame rate it aims for (the monitor's, if set to that).
+int gameGetFrameRate(lua_State* L)
+{
+    lua_pushnumber(L, runtime(L)->session()->targetFrameRate());
+    return 1;
+}
+
+// game.fps() -> frames per second actually reached (smoothed).
+int gameFps(lua_State* L)
+{
+    lua_pushnumber(L, runtime(L)->session()->fps());
     return 1;
 }
 
@@ -295,11 +324,17 @@ void registerGame(lua_State* L)
         {"onUpdate", gameOnUpdate},
         {"time", gameTime},
         {"screenSize", gameScreenSize},
+        {"setFrameRate", gameSetFrameRate},
+        {"getFrameRate", gameGetFrameRate},
+        {"fps", gameFps},
         {"save", gameSave},
         {"load", gameLoad},
         {nullptr, nullptr},
     };
     luaL_register(L, "game", lib);
+    // game.updated: fires every frame with dt (LuauRuntime::update).
+    pushSignal(L, runtime(L)->signalFor(SignalOwner::Game, 0, SignalEvent::Updated));
+    lua_setfield(L, -2, "updated");
     lua_pop(L, 1);
 }
 

@@ -25,6 +25,12 @@ struct Project
     // Roblox's FallenPartsDestroyHeight). Scripts: world.setFallenHeight.
     bool destroyFallen = false;
     double fallenHeight = 5000;              // world pixels (y grows downwards)
+    // Top-down / 2.5D: entities with the same z are drawn by their bottom edge
+    // (lower = in front). Scripts: world.setYSort.
+    bool ySort = false;
+    // Frames per second the game aims for; 0 = the monitor's refresh rate.
+    // Physics always steps at a fixed 60 Hz. Scripts: game.setFrameRate.
+    int frameRate = 60;
 
     // Loads <dir>/project.lumen. If the folder has no project file, returns a
     // project with default settings (so any folder can be opened).

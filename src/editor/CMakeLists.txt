@@ -18,7 +18,7 @@ add_library(lumen_editor STATIC
     scene/SceneDocument.h     scene/SceneDocument.cpp
     ViewportPanel.h         ViewportPanel.cpp
     script/CodeEditor.h       script/CodeEditor.cpp
-    script/CodeEditorCursors.cpp script/CodeEditorBrackets.cpp script/CodeEditorText.h
+    script/CodeEditorCursors.cpp script/CodeEditorBrackets.cpp script/CodeEditorColors.cpp script/CodeEditorText.h
     script/LuauHighlighter.h  script/LuauHighlighter.cpp
     script/FindBar.h          script/FindBar.cpp
     script/ScriptDocument.h   script/ScriptDocument.cpp

@@ -157,6 +157,30 @@ int entityTextCursorAt(const Entity& e, const QString& projectRoot, QPointF loca
     return line.xToCursor(local.x());
 }
 
+namespace {
+
+// The entity's image (its frame, for a spritesheet), mirrored if flipped.
+void drawImage(QPainter& p, const Entity& e, const QPixmap& image, const QRectF& box)
+{
+    const int columns = std::max(1, e.sheetColumns), rows = std::max(1, e.sheetRows);
+    QRectF source = image.rect();
+    if (columns > 1 || rows > 1) {
+        const double cw = double(image.width()) / columns, ch = double(image.height()) / rows;
+        const int cell = std::clamp(e.frame - 1, 0, columns * rows - 1);
+        source = QRectF((cell % columns) * cw, (cell / columns) * ch, cw, ch);
+    }
+    if (e.flipX || e.flipY) {
+        p.save();
+        p.scale(e.flipX ? -1 : 1, e.flipY ? -1 : 1);   // the box is centred on 0, 0
+        p.drawPixmap(box, image, source);
+        p.restore();
+    } else {
+        p.drawPixmap(box, image, source);
+    }
+}
+
+} // namespace
+
 void paintEntity(QPainter& p, const Entity& e, const QPixmap* image, const QString& projectRoot,
                  const TextSelection* selection)
 {
@@ -168,7 +192,7 @@ void paintEntity(QPainter& p, const Entity& e, const QPixmap* image, const QStri
 
     if (e.shape == EntityShape::Box || (e.shape == EntityShape::Polygon && physics::polygonHull(e).isEmpty())) {
         if (image && !image->isNull())
-            p.drawPixmap(box, *image, image->rect());
+            drawImage(p, e, *image, box);
         else
             p.fillRect(box, e.color);
     } else {
@@ -183,7 +207,7 @@ void paintEntity(QPainter& p, const Entity& e, const QPixmap* image, const QStri
         if (image && !image->isNull()) {
             p.save();
             p.setClipPath(path, Qt::IntersectClip);
-            p.drawPixmap(box, *image, image->rect());
+            drawImage(p, e, *image, box);
             p.restore();
         } else {
             p.fillPath(path, e.color);

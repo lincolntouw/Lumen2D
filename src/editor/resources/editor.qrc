@@ -15,6 +15,8 @@
         <file alias="templates/empty/.vscode/settings.json">templates/default/.vscode/settings.json</file>
         <file alias="templates/empty/types/lumen.d.luau">api/lumen.d.luau</file>
         <file>templates/platformer/assets/README.txt</file>
+        <file>templates/platformer/assets/coin.wav</file>
+        <file>templates/platformer/assets/jump.wav</file>
         <file>templates/platformer/scripts/level.luau</file>
         <file>templates/platformer/scripts/main.luau</file>
         <file alias="templates/platformer/.vscode/settings.json">templates/default/.vscode/settings.json</file>
@@ -23,6 +25,8 @@
         <file alias="templates/featuredemo/README.md">../../../examples/FeatureDemo/README.md</file>
         <file alias="templates/featuredemo/.vscode/settings.json">../../../examples/FeatureDemo/.vscode/settings.json</file>
         <file alias="templates/featuredemo/assets/coin.png">../../../examples/FeatureDemo/assets/coin.png</file>
+        <file alias="templates/featuredemo/assets/coin.wav">../../../examples/FeatureDemo/assets/coin.wav</file>
+        <file alias="templates/featuredemo/assets/bounce.wav">../../../examples/FeatureDemo/assets/bounce.wav</file>
         <file alias="templates/featuredemo/assets/crate.png">../../../examples/FeatureDemo/assets/crate.png</file>
         <file alias="templates/featuredemo/assets/player.png">../../../examples/FeatureDemo/assets/player.png</file>
         <file alias="templates/featuredemo/scenes/level.scene">../../../examples/FeatureDemo/scenes/level.scene</file>

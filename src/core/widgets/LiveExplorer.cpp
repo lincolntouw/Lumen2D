@@ -42,7 +42,8 @@ QString jointLabel(const GameWorld& world, const PhysicsWorld::JointInfo& j)
 {
     QString kind = PhysicsWorld::jointKindName(j.kind);
     kind[0] = kind[0].toUpper();
-    return QStringLiteral("%1: %2 - %3").arg(kind, jointEnd(world, j.a), jointEnd(world, j.b));
+    const QString ends = QStringLiteral("%1 - %2").arg(jointEnd(world, j.a), jointEnd(world, j.b));
+    return j.name.isEmpty() ? QStringLiteral("%1: %2").arg(kind, ends) : QStringLiteral("%1 (%2: %3)").arg(j.name, kind, ends);
 }
 
 // The "Kind" column: the class, or how physics treats it.
@@ -199,15 +200,35 @@ void LiveExplorer::refresh()
     std::vector<int> joints;
     for (const PhysicsWorld::JointInfo& j : m_session->physics().listJoints())
         joints.push_back(j.handle);
-    if (structure != m_structure || joints != m_jointStructure) {
+    const bool jointsChanged = joints != m_jointStructure;
+    if (structure != m_structure || jointsChanged) {
+        const bool updated = !jointsChanged && m_filter->text().trimmed().isEmpty() && updateTree(structure);
         m_structure = std::move(structure);
         m_jointStructure = std::move(joints);
-        rebuildTree();
+        if (!updated)
+            rebuildTree();
     }
+    updateVisibleRows();
+    m_count->setText(QStringLiteral("   %1 ").arg(world.entities().size()));
+    m_count->setToolTip(QStringLiteral("%1 entities").arg(world.entities().size()));
 
-    // Names, kinds and icons change without the tree changing shape.
-    for (QTreeWidgetItemIterator it(m_entities); *it; ++it) {
-        QTreeWidgetItem* item = *it;
+    if (m_propsForJoint && !m_session->physics().jointAlive(m_propsForJoint))
+        showProperties();   // the shown joint broke
+    else if (m_propsFor && !world.entities().count(m_propsFor))
+        showProperties();   // the shown entity was destroyed
+    else
+        m_properties->updateValues();
+    updateButtons();
+}
+
+// Names, kinds and icons change without the tree changing shape. Only the
+// rows on screen: the rest catch up when they're scrolled to (next refresh).
+void LiveExplorer::updateVisibleRows()
+{
+    const int bottom = m_entities->viewport()->height();
+    for (QTreeWidgetItem* item = m_entities->itemAt(0, 0); item; item = m_entities->itemBelow(item)) {
+        if (m_entities->visualItemRect(item).top() > bottom)
+            break;
         if (item->data(0, JointRole).toInt() != 0)
             continue;   // joints / the Joints item
         const Entity* e = m_session->world().find(item->data(0, IdRole).toInt());
@@ -224,16 +245,96 @@ void LiveExplorer::refresh()
         const QBrush fg = e->visible || e->folder ? QBrush() : QBrush(QColor(128, 128, 128));
         if (item->foreground(0) != fg) item->setForeground(0, fg);
     }
-    m_count->setText(QStringLiteral("   %1 ").arg(world.entities().size()));
-    m_count->setToolTip(QStringLiteral("%1 entities").arg(world.entities().size()));
+}
 
-    if (m_propsForJoint && !m_session->physics().jointAlive(m_propsForJoint))
-        showProperties();   // the shown joint broke
-    else if (m_propsFor && !world.entities().count(m_propsFor))
-        showProperties();   // the shown entity was destroyed
-    else
-        m_properties->updateValues();
-    updateButtons();
+QTreeWidgetItem* LiveExplorer::newItem(const Entity& e)
+{
+    auto* item = new QTreeWidgetItem(QStringList{e.name, kindOf(e)});
+    item->setData(0, IdRole, e.id);
+    item->setData(1, IdRole, iconKey(e));
+    item->setIcon(0, entityIcon(e));
+    item->setToolTip(0, QStringLiteral("%1 (#%2) - %3").arg(className(classOf(e))).arg(e.id).arg(classDescription(classOf(e))));
+    if (!e.visible && !e.folder)
+        item->setForeground(0, QBrush(QColor(128, 128, 128)));
+    return item;
+}
+
+bool LiveExplorer::updateTree(const std::vector<std::pair<int, int>>& now)
+{
+    // What changed, by id (both lists are in id order).
+    const std::vector<std::pair<int, int>>& old = m_structure;
+    std::vector<int> removed;
+    std::vector<std::pair<int, int>> added;
+    for (size_t i = 0, j = 0; i < old.size() || j < now.size();) {
+        if (j == now.size() || (i < old.size() && old[i].first < now[j].first)) {
+            removed.push_back(old[i++].first);
+        } else if (i == old.size() || now[j].first < old[i].first) {
+            added.push_back(now[j++]);
+        } else {
+            if (old[i].second != now[j].second)
+                return false;   // re-parented
+            ++i;
+            ++j;
+        }
+    }
+    // Every row under a removed one must be going too (destroying takes the children along).
+    const std::set<int> gone(removed.begin(), removed.end());
+    for (int id : removed) {
+        QTreeWidgetItem* item = m_items.value(id);
+        if (!item)
+            return false;
+        for (int c = 0; c < item->childCount(); ++c)
+            if (!gone.count(item->child(c)->data(0, IdRole).toInt()))
+                return false;
+    }
+
+    GameWorld& world = m_session->world();
+    const int selected = selectedId();
+    const QSignalBlocker block(m_entities);
+    std::vector<QTreeWidgetItem*> doomed;
+    for (int id : removed) {
+        QTreeWidgetItem* item = m_items.take(id);
+        const QTreeWidgetItem* parent = item->parent();
+        if (!parent || !gone.count(parent->data(0, IdRole).toInt()))
+            doomed.push_back(item);   // its children go with it
+    }
+    if (selected && gone.count(selected))
+        m_entities->setCurrentItem(nullptr);
+    for (QTreeWidgetItem* item : doomed)
+        delete item;
+
+    // New rows: parents come first (lower ids). Top-level ones go above "Joints".
+    QTreeWidgetItem* joints = nullptr;
+    for (int i = m_entities->topLevelItemCount() - 1; i >= 0 && !joints; --i)
+        if (m_entities->topLevelItem(i)->data(0, JointRole).toInt() == JointsHeaderKey)
+            joints = m_entities->topLevelItem(i);
+    for (const auto& [id, parent] : added) {
+        const Entity* e = world.find(id);
+        if (!e)
+            return false;
+        QTreeWidgetItem* parentItem = parent && world.find(parent) ? m_items.value(parent) : nullptr;
+        if (parent && world.find(parent) && !parentItem)
+            return false;   // a parent with a higher id: let the rebuild sort it out
+        QTreeWidgetItem* item = newItem(*e);
+        if (parentItem) {
+            parentItem->addChild(item);
+            if (parentItem->childCount() == 1) {   // its first child: open or closed like in rebuildTree
+                const auto user = m_expanded.find(parent);
+                const Entity* pe = world.find(parent);
+                parentItem->setExpanded(user != m_expanded.end() ? user->second : !(pe && pe->folder));
+            }
+        } else if (joints) {
+            m_entities->insertTopLevelItem(m_entities->indexOfTopLevelItem(joints), item);
+        } else {
+            m_entities->addTopLevelItem(item);
+        }
+        m_items.insert(id, item);
+    }
+
+    m_session->highlightedEntity = selectedId();
+    if (selectedId() != m_propsFor || selectedJoint() != m_propsForJoint)
+        showProperties();
+    return true;
 }
 
 void LiveExplorer::rebuildTree()
@@ -257,14 +358,15 @@ void LiveExplorer::rebuildTree()
     const int selectedJointHandle = selectedJoint();
     const QSignalBlocker block(m_entities);
     m_entities->clear();
-    QHash<int, QTreeWidgetItem*> items;
+    m_items.clear();
+    QHash<int, QTreeWidgetItem*>& items = m_items;
+    QList<QTreeWidgetItem*> topLevel;
     auto makeItem = [&](const Entity& e, QTreeWidgetItem* parentItem) {
-        auto* item = parentItem ? new QTreeWidgetItem(parentItem, {e.name, kindOf(e)})
-                                : new QTreeWidgetItem(m_entities, {e.name, kindOf(e)});
-        item->setData(0, IdRole, e.id);
-        item->setData(1, IdRole, iconKey(e));
-        item->setIcon(0, entityIcon(e));
-        item->setToolTip(0, QStringLiteral("%1 (#%2) - %3").arg(className(classOf(e))).arg(e.id).arg(classDescription(classOf(e))));
+        QTreeWidgetItem* item = newItem(e);
+        if (parentItem)
+            parentItem->addChild(item);
+        else
+            topLevel.append(item);
         items.insert(e.id, item);
         return item;
     };
@@ -280,6 +382,7 @@ void LiveExplorer::rebuildTree()
             continue;
         add(id, makeItem(e, nullptr));
     }
+    m_entities->addTopLevelItems(topLevel);   // all at once: much faster than one by one
 
     // Folders start collapsed, everything else open; the user's choice sticks.
     // A filter opens everything, to show the matches.
@@ -367,6 +470,8 @@ void LiveExplorer::showJointProperties(int joint)
         const GameWorld& world = session->world();
         PropertyGroup g{"Joint", {}};
         g.add("Kind", PhysicsWorld::jointKindName(info.kind));
+        if (!info.name.isEmpty())
+            g.add("Name", info.name);
         g.add("Entity A", info.a ? QStringLiteral("%1 (#%2)").arg(jointEnd(world, info.a)).arg(info.a) : jointEnd(world, 0));
         g.add("Entity B", info.b ? QStringLiteral("%1 (#%2)").arg(jointEnd(world, info.b)).arg(info.b) : jointEnd(world, 0));
         auto number = [](double v) { return QString::number(v, 'f', 1); };
