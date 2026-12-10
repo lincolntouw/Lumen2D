@@ -37,12 +37,16 @@ bool Project::loadFromFolder(const QString& dir, Project* out, QString* error)
     p.name = o.value("name").toString(p.name);
     p.mainScript = o.value("main").toString(p.mainScript);
     p.startScene = o.value("scene").toString();
+    p.icon = o.value("icon").toString();
     const QJsonObject window = o.value("window").toObject();
     p.windowWidth = window.value("width").toInt(p.windowWidth);
     p.windowHeight = window.value("height").toInt(p.windowHeight);
     const QColor bg(o.value("background").toString());
     if (bg.isValid())
         p.background = bg;
+    p.antialiasing = o.value("antialiasing").toBool(true);
+    p.destroyFallen = o.value("destroyFallen").toBool(false);
+    p.fallenHeight = o.value("fallenHeight").toDouble(p.fallenHeight);
 
     *out = p;
     return true;
@@ -60,8 +64,16 @@ bool Project::save(QString* error) const
     o["main"] = mainScript;
     if (!startScene.isEmpty())
         o["scene"] = startScene;
+    if (!icon.isEmpty())
+        o["icon"] = icon;
     o["window"] = window;
     o["background"] = background.name();
+    if (!antialiasing)
+        o["antialiasing"] = false;
+    if (destroyFallen)
+        o["destroyFallen"] = true;
+    if (destroyFallen || fallenHeight != Project().fallenHeight)
+        o["fallenHeight"] = fallenHeight;
 
     QSaveFile file(projectFilePath());
     if (!file.open(QIODevice::WriteOnly)) {

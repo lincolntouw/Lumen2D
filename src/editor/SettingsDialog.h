@@ -24,7 +24,9 @@ private:
     QComboBox* m_indentWith;
     QSpinBox* m_indentWidth;
     QCheckBox* m_autocomplete;
+    QCheckBox* m_tableKeys;
     QCheckBox* m_wordWrap;
+    QCheckBox* m_autoClose;
     QComboBox* m_typeCheckMode;
     QCheckBox* m_lintWarnings;
     QCheckBox* m_saveBeforePlay;

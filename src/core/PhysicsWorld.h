@@ -28,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace lumen {
@@ -42,6 +43,26 @@ public:
 
     // Mirror entities -> bodies, simulate dt seconds, write the results back.
     void step(GameWorld& world, double dt);
+    // Just the first part: bodies for new / changed entities (raycasts use it).
+    void sync(GameWorld& world);
+
+    // Raycasts against physics bodies (solid, physics or anchored entities;
+    // sensors only if asked). One-way platforms only stop rays coming from above.
+    struct RayOptions
+    {
+        bool all = false;          // every hit along the ray, nearest first; else just the nearest
+        bool sensors = false;      // also hit sensor entities
+        std::set<int> ignore;      // entity ids to pass through
+    };
+    struct RayHit
+    {
+        int entity = 0;
+        QPointF point;             // where, in world pixels
+        QPointF normal;            // the surface's direction at that point (unit length)
+        double fraction = 0;       // 0 = at the start, 1 = at the end
+        double distance = 0;       // pixels from the start
+    };
+    std::vector<RayHit> raycast(GameWorld& world, QPointF from, QPointF to, const RayOptions& options);
 
     // A collision that started this step, faster than a light touch.
     struct Hit
@@ -52,6 +73,15 @@ public:
         double speed = 0;        // how fast they approached, pixels/second
     };
     std::vector<Hit> takeHits();
+
+    // A body started (enter) or stopped (exit) overlapping a sensor entity
+    // this step. Only bodies count: entities that are solid, physics or anchored.
+    struct SensorEvent
+    {
+        int sensor = 0, visitor = 0;   // entity ids
+        bool enter = true;
+    };
+    std::vector<SensorEvent> takeSensorEvents();
 
     // Forces. These make sure the entity has a body first; false (with an
     // error message) if it can't have one. Points are in world pixels; no
@@ -83,7 +113,26 @@ public:
     double jointLength(int joint) const;           // rope / spring
     void setJointLength(int joint, double length);
 
+    // For the debug overlay (demo builds, Ctrl+3).
+    // Every joint still working (both entities alive, with bodies), in the
+    // order they were made: for the Live Explorer.
+    struct JointInfo { int handle = 0; JointKind kind = JointKind::Weld; int a = 0, b = 0; };
+    std::vector<JointInfo> listJoints() const;
+    static const char* jointKindName(JointKind kind);   // "hinge", "rope"...
+
+    struct DebugJoint { JointKind kind; QPointF a, b; };   // world anchor points
+    std::vector<DebugJoint> debugJoints() const;
+
+    // For the physics overlay (Ctrl+3): where bodies touch now, and the
+    // rays scripts cast last frame.
+    struct DebugContact { QPointF point, normal; double impulse = 0; };   // normal: unit, from the first body to the second
+    std::vector<DebugContact> debugContacts() const;
+    struct DebugRay { QPointF from, to; bool hit = false; QPointF point, normal; };
+    const std::vector<DebugRay>& debugRays() const;
+    int bodyState(int entityId) const;   // -1 = no body, 0 = asleep, 1 = awake
+
 private:
+    void writeBack(GameWorld& world);
     struct Impl;
     std::unique_ptr<Impl> d;
 };

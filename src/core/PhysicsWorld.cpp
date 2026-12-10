@@ -1,5 +1,7 @@
 #include "core/PhysicsWorld.h"
 
+#include "core/Physics.h"
+
 #include <box2d/box2d.h>
 
 #include <algorithm>
@@ -24,14 +26,14 @@ enum class Kind { None, Static, Kinematic, Dynamic };
 
 Kind kindOf(const Entity& e)
 {
-    if (e.folder || e.w <= 0 || e.h <= 0)
-        return Kind::None;
+    if (e.folder || e.screenSpace || e.w <= 0 || e.h <= 0)
+        return Kind::None;   // screen-space entities (HUD) aren't in the physics world
     if (e.anchored)
         return Kind::Kinematic;
     if (e.physics)
         return Kind::Dynamic;
-    if (e.solid)
-        return Kind::Static;
+    if (e.solid || e.sensor)
+        return Kind::Static;   // a sensor always has a body, so Box2D can tell it what enters
     return Kind::None;
 }
 
@@ -52,7 +54,62 @@ b2Filter filterFor(bool solid)
     return f;
 }
 
-float densityFor(const Entity& e) { return float(std::max(e.mass, 1e-6) / (e.w * e.h)); }
+// Sensors see every body, solid or not (they never push anything anyway).
+b2Filter filterFor(const Entity& e)
+{
+    if (e.sensor) {
+        b2Filter f = b2DefaultFilter();
+        f.categoryBits = SolidBit | GhostBit;   // Box2D checks both ways; sensors make no contacts anyway
+        f.maskBits = SolidBit | GhostBit;
+        return f;
+    }
+    return filterFor(e.solid);
+}
+
+// The body's outline as Box2D sees it.
+struct ShapeGeometry
+{
+    enum { Box, Circle, Polygon } kind = Box;
+    double area = 0;
+    float radius = 0;            // Circle
+    b2Polygon polygon{};         // Box / Polygon
+};
+
+ShapeGeometry geometryOf(const Entity& e)
+{
+    ShapeGeometry g;
+    if (e.shape == EntityShape::Circle) {
+        g.kind = ShapeGeometry::Circle;
+        g.radius = float(std::max(0.5, physics::circleRadius(e)));
+        g.area = 3.14159265358979323846 * g.radius * g.radius;
+        return g;
+    }
+    if (e.shape == EntityShape::Polygon) {
+        const QPolygonF hull = physics::polygonHull(e);
+        if (hull.size() >= 3 && hull.size() <= B2_MAX_POLYGON_VERTICES) {
+            b2Vec2 pts[B2_MAX_POLYGON_VERTICES];
+            for (int i = 0; i < hull.size(); ++i)
+                pts[i] = {float(hull[i].x()), float(hull[i].y())};
+            const b2Hull h = b2ComputeHull(pts, int(hull.size()));
+            if (h.count >= 3) {
+                g.kind = ShapeGeometry::Polygon;
+                g.polygon = b2MakePolygon(&h, 0);
+                double area = 0;
+                for (int i = 0; i < h.count; ++i) {
+                    const b2Vec2 a = h.points[i], b = h.points[(i + 1) % h.count];
+                    area += double(a.x) * b.y - double(b.x) * a.y;
+                }
+                g.area = std::abs(area) / 2;
+                return g;
+            }
+        }
+    }
+    g.polygon = b2MakeBox(float(std::max(0.5, e.w / 2)), float(std::max(0.5, e.h / 2)));
+    g.area = e.w * e.h;
+    return g;
+}
+
+float densityFor(const Entity& e) { return float(std::max(e.mass, 1e-6) / std::max(1e-6, geometryOf(e).area)); }
 b2Vec2 centreOf(const Entity& e) { return {float(e.x + e.w / 2), float(e.y + e.h / 2)}; }
 b2Vec2 vec(QPointF p) { return {float(p.x()), float(p.y())}; }
 
@@ -63,7 +120,9 @@ struct Synced
     Kind kind = Kind::None;
     double x = 0, y = 0, w = 0, h = 0, rotation = 0;
     double vx = 0, vy = 0, angularVelocity = 0;
-    bool solid = false, lockRotation = false;
+    bool solid = false, lockRotation = false, oneWay = false, sensor = false;
+    EntityShape shape = EntityShape::Box;
+    QList<QPointF> points;
     double mass = 1, friction = 1, bounciness = 0, gravityScale = 1;
     double groundVx = 0;   // velocity of the anchored body it stands on (vx is relative to it)
 };
@@ -74,7 +133,8 @@ Synced snapshot(const Entity& e, double groundVx)
     s.kind = kindOf(e);
     s.x = e.x; s.y = e.y; s.w = e.w; s.h = e.h; s.rotation = e.rotation;
     s.vx = e.vx; s.vy = e.vy; s.angularVelocity = e.angularVelocity;
-    s.solid = e.solid; s.lockRotation = e.lockRotation;
+    s.solid = e.solid; s.lockRotation = e.lockRotation; s.oneWay = e.oneWay; s.sensor = e.sensor;
+    s.shape = e.shape; s.points = e.points;
     s.mass = e.mass; s.friction = e.friction; s.bounciness = e.bounciness; s.gravityScale = e.gravityScale;
     s.groundVx = groundVx;
     return s;
@@ -113,6 +173,76 @@ constexpr float EdgeTolerance = 1.0f;  // pixels: contact points this close to a
 
 b2AABB grown(b2AABB box, float by) { return {{box.lowerBound.x - by, box.lowerBound.y - by}, {box.upperBound.x + by, box.upperBound.y + by}}; }
 
+// ---- one-way platforms
+// A one-way platform is solid only from its top side ("up" turns with the
+// platform). A body counts as coming from above if its lowest point is no
+// lower than the platform's top (with a little slack for resting contact) at
+// the start of the step; a body jumping up through it never is, so it passes.
+constexpr float OneWaySlack = 1.5f;   // pixels
+
+// The furthest point of a shape along `dir`, in world space.
+float extent(b2ShapeId shape, b2Vec2 dir)
+{
+    const b2Transform xf = b2Body_GetTransform(b2Shape_GetBody(shape));
+    if (b2Shape_GetType(shape) == b2_circleShape) {
+        const b2Circle c = b2Shape_GetCircle(shape);
+        return b2Dot(b2TransformPoint(xf, c.center), dir) + c.radius;
+    }
+    const b2Polygon poly = b2Shape_GetPolygon(shape);
+    float best = -1e30f;
+    for (int i = 0; i < poly.count; ++i)
+        best = std::max(best, b2Dot(b2TransformPoint(xf, poly.vertices[i]), dir));
+    return best + poly.radius;
+}
+
+b2Vec2 upOf(b2ShapeId platform) { return b2RotateVector(b2Body_GetRotation(b2Shape_GetBody(platform)), {0, -1}); }
+
+// May `other` stand on (collide with) one-way `platform`?
+bool oneWayAllows(b2ShapeId platform, b2ShapeId other)
+{
+    const b2Vec2 up = upOf(platform);
+    const float top = extent(platform, up);
+    const float bottom = -extent(other, b2Neg(up));
+    return bottom >= top - OneWaySlack;
+}
+
+// Contact between two shapes at the given transforms; the normal points from a to b.
+b2Manifold collideShapes(b2ShapeId a, b2Transform xa, b2ShapeId b, b2Transform xb)
+{
+    const bool circleA = b2Shape_GetType(a) == b2_circleShape, circleB = b2Shape_GetType(b) == b2_circleShape;
+    if (!circleA && !circleB) {
+        const b2Polygon pa = b2Shape_GetPolygon(a), pb = b2Shape_GetPolygon(b);
+        return b2CollidePolygons(&pa, xa, &pb, xb);
+    }
+    if (circleA && circleB) {
+        const b2Circle ca = b2Shape_GetCircle(a), cb = b2Shape_GetCircle(b);
+        return b2CollideCircles(&ca, xa, &cb, xb);
+    }
+    if (!circleA) {
+        const b2Polygon pa = b2Shape_GetPolygon(a);
+        const b2Circle cb = b2Shape_GetCircle(b);
+        return b2CollidePolygonAndCircle(&pa, xa, &cb, xb);
+    }
+    const b2Polygon pb = b2Shape_GetPolygon(b);
+    const b2Circle ca = b2Shape_GetCircle(a);
+    b2Manifold m = b2CollidePolygonAndCircle(&pb, xb, &ca, xa);
+    m.normal = b2Neg(m.normal);
+    return m;
+}
+
+bool isShapeKind(b2ShapeId s) { const b2ShapeType t = b2Shape_GetType(s); return t == b2_polygonShape || t == b2_circleShape; }
+
+// A cast proxy for a body's shape at transform xf.
+b2ShapeProxy proxyOf(b2ShapeId s, b2Transform xf)
+{
+    if (b2Shape_GetType(s) == b2_circleShape) {
+        const b2Circle c = b2Shape_GetCircle(s);
+        return b2MakeOffsetProxy(&c.center, 1, c.radius, xf.p, xf.q);
+    }
+    const b2Polygon poly = b2Shape_GetPolygon(s);
+    return b2MakeOffsetProxy(poly.vertices, poly.count, poly.radius, xf.p, xf.q);
+}
+
 // Called by Box2D for every contact before it's solved (single-threaded here:
 // the world has no task system). Returns false to drop the contact.
 bool preSolve(b2ShapeId shapeA, b2ShapeId shapeB, b2Manifold* m, void*)
@@ -121,6 +251,10 @@ bool preSolve(b2ShapeId shapeA, b2ShapeId shapeB, b2Manifold* m, void*)
         return true;
     const auto* a = static_cast<const Body*>(b2Shape_GetUserData(shapeA));
     const auto* b = static_cast<const Body*>(b2Shape_GetUserData(shapeB));
+    if (a && a->last.oneWay && (b2Dot(m->normal, upOf(shapeA)) < 0.5f || !oneWayAllows(shapeA, shapeB)))
+        return false;
+    if (b && b->last.oneWay && (b2Dot(b2Neg(m->normal), upOf(shapeB)) < 0.5f || !oneWayAllows(shapeB, shapeA)))
+        return false;
     const Body* tile = nullptr;
     b2Vec2 out{};   // the normal, pointing out of the tile
     if (a && a->edges.aligned) {
@@ -164,6 +298,10 @@ struct PhysicsWorld::Impl
     b2BodyId ground = b2_nullBodyId;   // fixed anchor for joints attached to "the world"
     std::map<int, Body> bodies;        // entity id -> body
     struct Joint { b2JointId id; JointKind kind; int a = 0, b = 0; };   // a, b: entity ids (0 = world)
+    std::vector<SensorEvent> sensorEvents;
+    // Rays cast since the last step (pending), and before it (shown in the overlay).
+    std::vector<DebugRay> pendingRays, shownRays;
+    static constexpr size_t MaxDebugRays = 2000;
     GameWorld* world_ = nullptr;   // the session's world (same lifetime), for joint checks
     std::map<int, Joint> joints;
     int nextJoint = 1;
@@ -184,18 +322,31 @@ struct PhysicsWorld::Impl
         bd.userData = reinterpret_cast<void*>(intptr_t(e.id));
         b.body = b2CreateBody(world, &bd);
 
+        makeShape(e, b);
+        b.last = snapshot(e, 0);
+        placeEdges(e, b);
+    }
+
+    // The body's one shape, from the entity's shape, size and material.
+    void makeShape(const Entity& e, Body& b)
+    {
         b2ShapeDef sd = b2DefaultShapeDef();
         sd.density = densityFor(e);
         sd.material.friction = float(DefaultFriction * std::max(0.0, e.friction));
         sd.material.restitution = float(std::max(0.0, e.bounciness));
-        sd.filter = filterFor(e.solid);
-        sd.enableHitEvents = true;
-        sd.enablePreSolveEvents = true;   // internal edges (see preSolve)
+        sd.filter = filterFor(e);
+        sd.isSensor = e.sensor;           // passes through everything (onTouch still sees it)
+        sd.enableSensorEvents = true;     // sensors report what enters them (onSensorEnter); others can be seen
+        sd.enableHitEvents = !e.sensor;
+        sd.enablePreSolveEvents = true;   // internal edges and one-way platforms (see preSolve)
         sd.userData = &b;
-        const b2Polygon box = b2MakeBox(float(e.w / 2), float(e.h / 2));
-        b.shape = b2CreatePolygonShape(b.body, &sd, &box);
-        b.last = snapshot(e, 0);
-        placeEdges(e, b);
+        const ShapeGeometry g = geometryOf(e);
+        if (g.kind == ShapeGeometry::Circle) {
+            const b2Circle circle{{0, 0}, g.radius};
+            b.shape = b2CreateCircleShape(b.body, &sd, &circle);
+        } else {
+            b.shape = b2CreatePolygonShape(b.body, &sd, &g.polygon);
+        }
     }
 
     // ---- internal edges (see Edges)
@@ -210,7 +361,8 @@ struct PhysicsWorld::Impl
             edgeChanges.push_back(ed.box);
         for (auto& c : ed.covered)
             c.clear();
-        ed.aligned = kindOf(e) == Kind::Static && std::abs(std::remainder(e.rotation, 90.0)) < 0.01;
+        ed.aligned = kindOf(e) == Kind::Static && e.shape == EntityShape::Box && !e.oneWay && !e.sensor
+                     && std::abs(std::remainder(e.rotation, 90.0)) < 0.01;
         if (ed.aligned) {
             const b2Polygon poly = b2Shape_GetPolygon(b.shape);
             ed.box = b2ComputePolygonAABB(&poly, b2Body_GetTransform(b.body));
@@ -292,13 +444,16 @@ struct PhysicsWorld::Impl
         if (kind != l.kind)
             b2Body_SetType(b.body, b2Type(kind));
         if (e.solid != l.solid)
-            b2Shape_SetFilter(b.shape, filterFor(e.solid));
-        if (e.w != l.w || e.h != l.h) {
-            const b2Polygon box = b2MakeBox(float(e.w / 2), float(e.h / 2));
-            b2Shape_SetPolygon(b.shape, &box);
-        }
-        if (e.mass != l.mass || e.w != l.w || e.h != l.h || kind != l.kind)
+            b2Shape_SetFilter(b.shape, filterFor(e));
+        const bool newShape = e.shape != l.shape || e.points != l.points || e.sensor != l.sensor;
+        if (newShape || e.w != l.w || e.h != l.h) {
+            // A different outline (or sensor-ness): a new Box2D shape.
+            b2DestroyShape(b.shape, false);
+            makeShape(e, b);
+            b2Body_ApplyMassFromShapes(b.body);
+        } else if (e.mass != l.mass || kind != l.kind) {
             b2Shape_SetDensity(b.shape, densityFor(e), true);
+        }
         if (e.friction != l.friction)
             b2Shape_SetFriction(b.shape, float(DefaultFriction * std::max(0.0, e.friction)));
         if (e.bounciness != l.bounciness)
@@ -318,7 +473,8 @@ struct PhysicsWorld::Impl
         if (kind == Kind::Dynamic && (e.x != l.x || e.y != l.y || e.rotation != l.rotation))
             b2Body_SetAwake(b.body, true);
         if ((kind == Kind::Static || l.kind == Kind::Static)
-            && (kind != l.kind || e.x != l.x || e.y != l.y || e.rotation != l.rotation || e.w != l.w || e.h != l.h))
+            && (kind != l.kind || e.x != l.x || e.y != l.y || e.rotation != l.rotation || e.w != l.w || e.h != l.h
+                || newShape || e.oneWay != l.oneWay))
             placeEdges(e, b);
         l = snapshot(e, l.groundVx);
     }
@@ -343,6 +499,13 @@ struct PhysicsWorld::Impl
                 continue;
             const b2BodyId bodyA = b2Shape_GetBody(contacts[size_t(i)].shapeIdA);
             const bool isA = B2_ID_EQUALS(bodyA, body);
+            const b2ShapeId mine = isA ? contacts[size_t(i)].shapeIdA : contacts[size_t(i)].shapeIdB;
+            const b2ShapeId theirs = isA ? contacts[size_t(i)].shapeIdB : contacts[size_t(i)].shapeIdA;
+            if (b2Shape_IsSensor(theirs) || b2Shape_IsSensor(mine))
+                continue;
+            if (const auto* tb = static_cast<const Body*>(b2Shape_GetUserData(theirs)); tb && tb->last.oneWay
+                && !oneWayAllows(theirs, mine))
+                continue;
             const float below = isA ? m.normal.y : -m.normal.y;   // normal points A -> B; +y is down
             if (below > 0.5f) {
                 onGround = true;
@@ -391,7 +554,7 @@ struct PhysicsWorld::Impl
     struct EndCheck
     {
         b2BodyId self;
-        b2Polygon poly;
+        b2ShapeId shape;
         b2Transform end;
         const Impl* impl;
         b2Vec2 down;
@@ -402,12 +565,14 @@ struct PhysicsWorld::Impl
     {
         auto* c = static_cast<EndCheck*>(context);
         const b2BodyId other = b2Shape_GetBody(shape);
-        if (B2_ID_EQUALS(other, c->self) || b2Shape_IsSensor(shape) || b2Shape_GetType(shape) != b2_polygonShape
+        if (B2_ID_EQUALS(other, c->self) || b2Shape_IsSensor(shape) || !isShapeKind(shape)
             || c->impl->jointedWithoutCollision(c->self, other)
             || b2Dot(b2Body_GetLinearVelocity(other), c->down) > 0)   // a floor moving away
             return true;
-        const b2Polygon them = b2Shape_GetPolygon(shape);
-        const b2Manifold m = b2CollidePolygons(&c->poly, c->end, &them, b2Body_GetTransform(other));
+        if (const auto* ob = static_cast<const Body*>(b2Shape_GetUserData(shape)); ob && ob->last.oneWay
+            && !oneWayAllows(shape, c->shape))
+            return true;
+        const b2Manifold m = collideShapes(c->shape, c->end, shape, b2Body_GetTransform(other));
         if (m.pointCount == 0 || b2Dot(m.normal, c->down) <= 0.7f)   // pushed out sideways: a real wall
             return true;
         for (int i = 0; i < m.pointCount; ++i)
@@ -419,17 +584,19 @@ struct PhysicsWorld::Impl
     {
         auto* c = static_cast<LandingCast*>(context);
         const b2BodyId other = b2Shape_GetBody(shape);
-        if (B2_ID_EQUALS(other, c->self) || c->impl->jointedWithoutCollision(c->self, other))
+        if (B2_ID_EQUALS(other, c->self) || c->impl->jointedWithoutCollision(c->self, other) || b2Shape_IsSensor(shape)
+            || !isShapeKind(shape))
+            return -1;
+        // A one-way platform only counts if the body is above it.
+        if (const auto* ob = static_cast<const Body*>(b2Shape_GetUserData(shape)); ob && ob->last.oneWay
+            && !oneWayAllows(shape, c->shape))
             return -1;
         // fraction 0 = already touching it. If it's underneath (the body is
         // standing on it), nothing beyond it matters: the cast would otherwise
         // go straight through a thin pad to the floor below. A wall it is
         // sliding down beside doesn't count.
         if (fraction <= 0) {
-            const b2Polygon self = b2Shape_GetPolygon(c->shape);
-            const b2Polygon them = b2Shape_GetPolygon(shape);
-            const b2Manifold m = b2CollidePolygons(&self, b2Body_GetTransform(c->self), &them,
-                                                   b2Body_GetTransform(other));
+            const b2Manifold m = collideShapes(c->shape, b2Body_GetTransform(c->self), shape, b2Body_GetTransform(other));
             if (m.pointCount > 0 && b2Dot(m.normal, c->down) > 0.7f) {   // normal: self -> them
                 c->distance = 0;
                 return 0;   // stop the cast: no hold
@@ -476,7 +643,7 @@ struct PhysicsWorld::Impl
         const float gravityTravel = dt * dt * (4 + 1) / (2.0f * 4);
 
         for (const auto& [id, b] : bodies) {
-            if (b.last.kind != Kind::Dynamic || !b2Body_IsAwake(b.body))
+            if (b.last.kind != Kind::Dynamic || b.last.sensor || !b2Body_IsAwake(b.body))
                 continue;
             const b2Vec2 v = b2Body_GetLinearVelocity(b.body);
             const float gs = b2Body_GetGravityScale(b.body);
@@ -485,9 +652,8 @@ struct PhysicsWorld::Impl
             if (b2Length(travel) < 1 || b2Dot(travel, down) <= 0)
                 continue;
 
-            const b2Polygon poly = b2Shape_GetPolygon(b.shape);
             const b2Transform xf = b2Body_GetTransform(b.body);
-            const b2ShapeProxy proxy = b2MakeOffsetProxy(poly.vertices, poly.count, poly.radius, xf.p, xf.q);
+            const b2ShapeProxy proxy = proxyOf(b.shape, xf);
             const b2Filter f = b2Shape_GetFilter(b.shape);
             b2QueryFilter qf = b2DefaultQueryFilter();
             qf.categoryBits = f.categoryBits;
@@ -498,8 +664,9 @@ struct PhysicsWorld::Impl
             if (cast.distance < 0 && cast.sideHit) {
                 // Grazed a corner: if it would end up in a floor's top, land it
                 // on top, keeping its sideways travel.
-                EndCheck end{b.body, poly, {b2Add(xf.p, travel), xf.q}, this, down};
-                b2AABB box = b2ComputePolygonAABB(&poly, end.end);
+                EndCheck end{b.body, b.shape, {b2Add(xf.p, travel), xf.q}, this, down};
+                const b2AABB now = b2Shape_GetAABB(b.shape);
+                const b2AABB box{b2Add(now.lowerBound, travel), b2Add(now.upperBound, travel)};
                 b2World_OverlapAABB(world, box, qf, &endOverlap, &end);
                 const float fall = b2Dot(travel, down);
                 if (end.depth >= 0.5f && end.depth < fall) {
@@ -580,6 +747,23 @@ PhysicsWorld::~PhysicsWorld()
 
 void PhysicsWorld::step(GameWorld& world, double dt)
 {
+    // The rays cast this frame (in onUpdate) are the ones the overlay shows.
+    d->shownRays.swap(d->pendingRays);
+    d->pendingRays.clear();
+    sync(world);
+
+    // 4. Simulate.
+    if (dt > 0) {
+        d->refreshEdges();
+        const std::vector<Impl::Held> held = d->holdLandings(float(dt));
+        b2World_Step(d->world, float(dt), 4);
+        d->releaseLandings(held, float(dt));
+    }
+    writeBack(world);
+}
+
+void PhysicsWorld::sync(GameWorld& world)
+{
     // 1. Gravity (wakes sleeping bodies, or they'd hang in the air).
     if (world.gravity != d->gravity) {
         d->gravity = world.gravity;
@@ -611,15 +795,10 @@ void PhysicsWorld::step(GameWorld& world, double dt)
         else
             d->update(e, it->second);
     }
+}
 
-    // 4. Simulate.
-    if (dt > 0) {
-        d->refreshEdges();
-        const std::vector<Impl::Held> held = d->holdLandings(float(dt));
-        b2World_Step(d->world, float(dt), 4);
-        d->releaseLandings(held, float(dt));
-    }
-
+void PhysicsWorld::writeBack(GameWorld& world)
+{
     // 5. Write the results back.
     for (auto& [id, b] : d->bodies) {
         if (b.last.kind == Kind::Static)
@@ -656,6 +835,108 @@ void PhysicsWorld::step(GameWorld& world, double dt)
         if (hit.a && hit.b)
             d->hits.push_back(hit);
     }
+
+    // 7. Sensor events for entity:onSensorEnter / onSensorExit. Box2D finds
+    // these with its broadphase, so they cost nothing per frame when nothing moves.
+    const b2SensorEvents sensors = b2World_GetSensorEvents(d->world);
+    auto addSensorEvent = [&](b2ShapeId sensor, b2ShapeId visitor, bool begin) {
+        if (!b2Shape_IsValid(sensor) || !b2Shape_IsValid(visitor))
+            return;   // destroyed (its entity is gone; nothing to report)
+        const int s = entityOf(b2Shape_GetBody(sensor)), v = entityOf(b2Shape_GetBody(visitor));
+        if (s && v && s != v)
+            d->sensorEvents.push_back({s, v, begin});
+    };
+    for (int i = 0; i < sensors.beginCount; ++i)
+        addSensorEvent(sensors.beginEvents[i].sensorShapeId, sensors.beginEvents[i].visitorShapeId, true);
+    for (int i = 0; i < sensors.endCount; ++i)
+        addSensorEvent(sensors.endEvents[i].sensorShapeId, sensors.endEvents[i].visitorShapeId, false);
+}
+
+std::vector<PhysicsWorld::SensorEvent> PhysicsWorld::takeSensorEvents()
+{
+    return std::exchange(d->sensorEvents, {});
+}
+
+// ---------------------------------------------------------------- raycasts
+
+std::vector<PhysicsWorld::RayHit> PhysicsWorld::raycast(GameWorld& world, QPointF from, QPointF to, const RayOptions& options)
+{
+    sync(world);   // bodies for entities spawned or changed this frame
+    struct Context
+    {
+        const RayOptions* options;
+        b2Vec2 direction;
+        std::vector<RayHit> hits;
+    } ctx{&options, b2Normalize(vec(to - from)), {}};
+    const b2Vec2 translation = vec(to - from);
+    const float length = b2Length(translation);
+    if (length <= 0)
+        return {};
+
+    b2World_CastRay(d->world, vec(from), translation, b2DefaultQueryFilter(),
+                    [](b2ShapeId shape, b2Vec2 point, b2Vec2 normal, float fraction, void* context) -> float {
+        auto* c = static_cast<Context*>(context);
+        const int id = entityOf(b2Shape_GetBody(shape));
+        if (!id || c->options->ignore.count(id) || (b2Shape_IsSensor(shape) && !c->options->sensors))
+            return -1;   // skip it, keep going
+        // One-way platforms only stop rays coming at their top side.
+        if (const auto* b = static_cast<const Body*>(b2Shape_GetUserData(shape)); b && b->last.oneWay
+            && b2Dot(normal, upOf(shape)) < 0.5f)
+            return -1;
+        c->hits.push_back({id, QPointF(point.x, point.y), QPointF(normal.x, normal.y), fraction, 0});
+        return c->options->all ? 1.0f : fraction;   // all: keep going; else: only closer hits from now on
+    }, &ctx);
+
+    for (RayHit& h : ctx.hits)
+        h.distance = h.fraction * length;
+    std::sort(ctx.hits.begin(), ctx.hits.end(), [](const RayHit& a, const RayHit& b) { return a.fraction < b.fraction; });
+    if (!options.all && ctx.hits.size() > 1)
+        ctx.hits.resize(1);
+    if (d->pendingRays.size() < Impl::MaxDebugRays) {
+        DebugRay ray{from, to, !ctx.hits.empty(), {}, {}};
+        if (ray.hit) {
+            ray.point = ctx.hits.front().point;
+            ray.normal = ctx.hits.front().normal;
+        }
+        d->pendingRays.push_back(ray);
+    }
+    return ctx.hits;
+}
+
+const std::vector<PhysicsWorld::DebugRay>& PhysicsWorld::debugRays() const
+{
+    return d->shownRays;
+}
+
+std::vector<PhysicsWorld::DebugContact> PhysicsWorld::debugContacts() const
+{
+    std::vector<DebugContact> out;
+    std::vector<b2ContactData> data;
+    for (const auto& [id, b] : d->bodies) {
+        if (!b2Body_IsValid(b.body) || b2Body_GetType(b.body) == b2_staticBody)
+            continue;   // static ones never touch each other: the moving side lists every contact
+        const int capacity = b2Body_GetContactCapacity(b.body);
+        if (capacity <= 0)
+            continue;
+        data.resize(size_t(capacity));
+        const int n = b2Body_GetContactData(b.body, data.data(), capacity);
+        for (int i = 0; i < n; ++i) {
+            const b2ContactData& c = data[size_t(i)];
+            if (!b2Shape_IsValid(c.shapeIdA) || !b2Shape_IsValid(c.shapeIdB))
+                continue;
+            // Two moving bodies both list it: keep the copy where the other one isn't moving or this is A.
+            const b2BodyId other = B2_ID_EQUALS(b2Shape_GetBody(c.shapeIdA), b.body) ? b2Shape_GetBody(c.shapeIdB)
+                                                                                     : b2Shape_GetBody(c.shapeIdA);
+            if (b2Body_GetType(other) != b2_staticBody && !B2_ID_EQUALS(b2Shape_GetBody(c.shapeIdA), b.body))
+                continue;
+            for (int k = 0; k < c.manifold.pointCount; ++k) {
+                const b2ManifoldPoint& mp = c.manifold.points[k];
+                out.push_back({QPointF(mp.point.x, mp.point.y), QPointF(c.manifold.normal.x, c.manifold.normal.y),
+                               mp.normalImpulse});
+            }
+        }
+    }
+    return out;
 }
 
 std::vector<PhysicsWorld::Hit> PhysicsWorld::takeHits()
@@ -819,6 +1100,57 @@ void PhysicsWorld::destroyJoint(int joint)
     if (b2Joint_IsValid(it->second.id))
         b2DestroyJoint(it->second.id);
     d->joints.erase(it);
+}
+
+std::vector<PhysicsWorld::JointInfo> PhysicsWorld::listJoints() const
+{
+    std::vector<JointInfo> out;
+    for (const auto& [handle, j] : d->joints) {
+        if (!b2Joint_IsValid(j.id))
+            continue;
+        if (d->world_) {   // like jointAlive, without tidying up (this is const)
+            const auto gone = [this](int id) {
+                const Entity* e = d->world_->find(id);
+                return id != 0 && (!e || kindOf(*e) == Kind::None);
+            };
+            if (gone(j.a) || gone(j.b))
+                continue;
+        }
+        out.push_back({handle, j.kind, j.a, j.b});
+    }
+    return out;
+}
+
+const char* PhysicsWorld::jointKindName(JointKind kind)
+{
+    switch (kind) {
+    case JointKind::Hinge:  return "hinge";
+    case JointKind::Rope:   return "rope";
+    case JointKind::Spring: return "spring";
+    case JointKind::Weld:   return "weld";
+    }
+    return "joint";
+}
+
+std::vector<PhysicsWorld::DebugJoint> PhysicsWorld::debugJoints() const
+{
+    std::vector<DebugJoint> out;
+    for (const auto& [handle, j] : d->joints) {
+        if (!b2Joint_IsValid(j.id))
+            continue;
+        const b2Vec2 a = b2Body_GetWorldPoint(b2Joint_GetBodyA(j.id), b2Joint_GetLocalAnchorA(j.id));
+        const b2Vec2 b = b2Body_GetWorldPoint(b2Joint_GetBodyB(j.id), b2Joint_GetLocalAnchorB(j.id));
+        out.push_back({j.kind, QPointF(a.x, a.y), QPointF(b.x, b.y)});
+    }
+    return out;
+}
+
+int PhysicsWorld::bodyState(int entityId) const
+{
+    auto it = d->bodies.find(entityId);
+    if (it == d->bodies.end() || !b2Body_IsValid(it->second.body))
+        return -1;
+    return b2Body_IsAwake(it->second.body) ? 1 : 0;
 }
 
 PhysicsWorld::JointKind PhysicsWorld::jointKind(int joint) const

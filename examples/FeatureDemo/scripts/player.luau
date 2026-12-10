@@ -7,7 +7,7 @@
 local Player = {}
 
 const SPEED = 280
-const JUMP_SPEED = 600
+const JUMP_SPEED =785.41284377796606824 
 const START_X = 80
 const START_Y = 400
 
@@ -20,7 +20,7 @@ function Player.spawn(): Entity
         physics = true, solid = true,
         lockRotation = true,   -- crates may tumble, the player stays upright
         friction = 0,          -- or holding A/D against a wall would stick to it
-        gravityScale = 1.0160754,
+        gravityScale =  2.0160754,
         z = 10,
     })
 end
@@ -35,14 +35,14 @@ function Player.control(player: Entity)
     local dir = 0
     if input.isKeyDown("Left") or input.isKeyDown("A") then dir -= 1 end
     if input.isKeyDown("Right") or input.isKeyDown("D") then dir += 1 end
-    player.vx = dir * SPEED
+    player.vx = dir*   SPEED
 
     local jump = input.isKeyDown("Space") or input.isKeyDown("Up") or input.isKeyDown("W")
     if jump and player.onGround then
         -- Negative = up. math.min, not just -JUMP_SPEED: landing on the bounce
         -- pad with jump held, onGround is true while the pad is already
         -- launching you faster than a jump would; don't slow that down.
-        player.vy = math.min(player.vy, -JUMP_SPEED)
+        player.vy = math.min(player.vy, -JUMP_SPEED			)
     end
 end
 

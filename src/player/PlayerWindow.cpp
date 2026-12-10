@@ -5,6 +5,7 @@
 #include "core/GameSession.h"
 #include "core/GameView.h"
 
+#include <QIcon>
 #include <QVBoxLayout>
 
 namespace lumen {
@@ -17,6 +18,11 @@ PlayerWindow::PlayerWindow(const Project& project, const BuildInfo& build, QWidg
 {
     setWindowTitle(build.demo ? project.name + "  [DEMO BUILD]" : project.name);
     resize(project.windowWidth, project.windowHeight);
+    if (!project.icon.isEmpty()) {
+        const QIcon icon(project.absolute(project.icon));
+        if (!icon.isNull())
+            setWindowIcon(icon);
+    }
     m_session->setHostWindow(this);   // game.window is this window
     connect(m_session, &GameSession::quitRequested, this, &QWidget::close);
 

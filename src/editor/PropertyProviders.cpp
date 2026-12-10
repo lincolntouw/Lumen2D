@@ -115,6 +115,16 @@ void projectGroup(const QString& dir, QList<PropertyGroup>& out)
         if (!rel.isEmpty() && !QFile::exists(QDir(dir).filePath(rel))) { r.error = "No such file: " + rel; return false; }
         return editProject(dir, r, [&](Project& p) { p.startScene = rel; return true; });
     });
+    g.addPath("Icon", p.icon, {"png", "jpg", "jpeg", "bmp", "ico", "webp", "gif"},
+              [dir](const QString& v, PropertyEditResult& r) {
+        const QString rel = QDir::fromNativeSeparators(v.trimmed());
+        if (!rel.isEmpty()) {
+            const QString path = QDir(dir).filePath(rel);
+            if (!QFile::exists(path)) { r.error = "No such file: " + rel; return false; }
+            if (QImageReader(path).read().isNull()) { r.error = rel + " isn't an image Lumen2D can read."; return false; }
+        }
+        return editProject(dir, r, [&](Project& p) { p.icon = rel; return true; });
+    }); // the built game's .exe and window icon
     PropertyRow& w = g.addEditable("Window width", QString::number(p.windowWidth), PropertyRow::Integer,
                                    [dir](const QString& v, PropertyEditResult& r) {
         return editProject(dir, r, [&](Project& p) { p.windowWidth = v.toInt(); return true; });
@@ -128,6 +138,27 @@ void projectGroup(const QString& dir, QList<PropertyGroup>& out)
     g.addEditable("Background", p.background.name(), PropertyRow::Color, [dir](const QString& v, PropertyEditResult& r) {
         return editProject(dir, r, [&](Project& p) { p.background = QColor(v); return true; });
     });
+    // Smooth edges and text, or crisp pixels (pixel art). Scripts: game.window.antialiasing.
+    g.addEditable("Antialiasing", p.antialiasing ? "true" : "false", PropertyRow::Bool,
+                  [dir](const QString& v, PropertyEditResult& r) {
+        return editProject(dir, r, [&](Project& p) { p.antialiasing = v == "true"; return true; });
+    });
+    // Clean-up of bodies that fell out of the level. The height shows once it's on.
+    g.addEditable("Destroy fallen entities", p.destroyFallen ? "true" : "false", PropertyRow::Bool,
+                  [dir](const QString& v, PropertyEditResult& r) {
+        return editProject(dir, r, [&](Project& p) { p.destroyFallen = v == "true"; return true; });
+    });
+    if (p.destroyFallen)
+        g.addEditable("Fallen destroy height", QString::number(p.fallenHeight), PropertyRow::Number,
+                      [dir](const QString& v, PropertyEditResult& r) {
+            bool ok = false;
+            const double y = v.toDouble(&ok);
+            if (!ok) {
+                r.error = "Not a number: " + v;
+                return false;
+            }
+            return editProject(dir, r, [&](Project& p) { p.fallenHeight = y; return true; });
+        });
     if (!p.hasProjectFile())
         g.add("Note", "Editing creates project.lumen");
     out.append(g);

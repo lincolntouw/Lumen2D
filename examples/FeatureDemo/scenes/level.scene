@@ -10,7 +10,8 @@
             "solid": true,
             "text": "Arrows / WASD: move   Space: jump\nPush the crates: the big one is heavy, the blue one slides\nE: push wave   Pink ball bounces, blue pad launches you\nClick: inspect or drop a box   Q: scan around you\nI: inventory window   Z: zoom   F: fullscreen\nR: respawn   Esc: quit",
             "textScaled": true,
-            "textSize": 12,
+            "textSize": 1,
+            "textXAlign": "left",
             "w": 460,
             "x": 48,
             "y": 128,
@@ -23,7 +24,8 @@
             "solid": true,
             "w": 2400,
             "x": 0,
-            "y": 480
+            "y": 480,
+            "z": 13
         },
         {
             "color": "#3a4150",
@@ -48,6 +50,7 @@
             "h": 20,
             "name": "Platform",
             "solid": true,
+            "textSize": 1,
             "w": 160,
             "x": 300,
             "y": 390
@@ -107,70 +110,6 @@
             "y": 400
         },
         {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 364,
-            "y": 340,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "solid": true,
-            "w": 24,
-            "x": 604,
-            "y": 260,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 844,
-            "y": 180,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 1168,
-            "y": 280,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 1300,
-            "y": 440,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 1628,
-            "y": 250,
-            "z": 2
-        },
-        {
-            "h": 24,
-            "image": "assets/coin.png",
-            "name": "Coin",
-            "w": 24,
-            "x": 1918,
-            "y": 330,
-            "z": 2
-        },
-        {
             "image": "assets/crate.png",
             "name": "Crate",
             "physics": true,
@@ -206,6 +145,7 @@
             "name": "Ice Block",
             "physics": true,
             "solid": true,
+            "textSize": 1,
             "x": 200,
             "y": 448
         },
@@ -235,6 +175,7 @@
             "name": "Ball",
             "physics": true,
             "solid": true,
+            "textSize": 1,
             "w": 28,
             "x": 250,
             "y": 200
@@ -297,6 +238,80 @@
             "x": 2300,
             "y": 400,
             "z": 1
+        },
+        {
+            "children": [
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 364,
+                    "y": 340,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "solid": true,
+                    "w": 24,
+                    "x": 604,
+                    "y": 260,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 844,
+                    "y": 180,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 1168,
+                    "y": 280,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 1300,
+                    "y": 440,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 1628,
+                    "y": 250,
+                    "z": 2
+                },
+                {
+                    "h": 24,
+                    "image": "assets/coin.png",
+                    "name": "Coin",
+                    "w": 24,
+                    "x": 1918,
+                    "y": 330,
+                    "z": 2
+                }
+            ],
+            "folder": true,
+            "h": 0,
+            "name": "Folder",
+            "w": 0,
+            "x": 0,
+            "y": 0
         }
     ],
     "lumen": 1

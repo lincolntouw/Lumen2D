@@ -12,6 +12,9 @@
 //                       with snap on; around the selection's centre)
 //   arrow keys          nudge 1 px    (Shift: one grid step)
 //   middle/right drag   pan,  wheel: zoom around the mouse
+//   F                   frame the selection (everything if nothing is selected)
+//   Shift+F             frame everything
+// The world position under the mouse is shown in the bottom-left corner.
 //   drop an image from the Explorer onto it to add an image entity
 //
 // Folders aren't drawn and can't be clicked: select them in the scene tree.
@@ -28,6 +31,10 @@
 #include <QPixmap>
 #include <QWidget>
 
+class QPainter;
+
+class QVariantAnimation;
+
 namespace lumen {
 
 class SceneView : public QWidget
@@ -39,6 +46,7 @@ public:
     void setProjectRoot(const QString& root) { m_root = root; m_pixmaps.clear(); update(); }
     void setBackground(const QColor& c) { m_background = c; update(); }
     void setGameSize(const QSize& s) { m_gameSize = s; update(); }
+    void setAntialiasing(bool on) { m_antialiasing = on; update(); }   // the project setting
 
     const QList<int>& selection() const { return m_selection; }   // ids, last = most recent
     void setSelection(const QList<int>& ids);
@@ -55,6 +63,7 @@ public:
     QPointF viewCentre() const;      // world point in the middle of the view
     QPointF mouseWorld() const;      // world point under the mouse (or the centre)
     void frameAll();                 // zoom/pan so every entity is visible
+    void frameSelection();           // zoom/pan to the selection (or everything if none)
     void reloadImages() { m_pixmaps.clear(); update(); }
 
     // Rotates the selection (and its children) by `degrees` around its centre.
@@ -78,6 +87,7 @@ protected:
     void dragEnterEvent(QDragEnterEvent*) override;
     void dropEvent(QDropEvent*) override;
     void contextMenuEvent(QContextMenuEvent*) override;
+    void leaveEvent(QEvent*) override;
 
 private:
     enum class Drag { None, Pan, Move, Resize, Rotate, Box };
@@ -86,6 +96,17 @@ private:
     QPointF toScreen(const QPointF& world) const { return (world - m_camera) * m_zoom; }
     Entity* entity(int id);
     const Entity* entity(int id) const;
+    // paintEvent, in layers
+    void paintEntities(QPainter& p);
+    void paintSelection(QPainter& p);
+    void paintHandles(QPainter& p);
+    void paintOverlay(QPainter& p);
+    // mouseMoveEvent, per kind of drag
+    void dragMove(const QPointF& world, bool snapOn);
+    void dragRotate(const QPointF& world, bool snapOn);
+    void dragResize(const QPointF& world, bool snapOn, bool keepAspect);
+    void updateHover(const QPointF& pos, const QPointF& world);
+
     int entityAt(const QPointF& world) const;          // topmost id, or 0
     int handleAt(const QPointF& screen) const;         // corner 0..3 of a single selection, or -1
     bool onRotateHandle(const QPointF& screen) const;
@@ -95,6 +116,7 @@ private:
     double snapValue(double v, bool snapOn) const;
     int resizable() const;                              // the one selected non-folder, or 0
     const QPixmap* pixmap(const QString& relativePath);
+    void frameRect(QRectF worldRect);                   // animated pan + zoom to show it
 
     Scene* m_scene;
     QString m_root;
@@ -104,6 +126,7 @@ private:
 
     QPointF m_camera = QPointF(-40, -40);
     double m_zoom = 1.0;
+    bool m_antialiasing = true;
     QList<int> m_selection;
     int m_hovered = 0;
 
@@ -118,6 +141,9 @@ private:
     QPointF m_pivot;                  // rotate: centre of the selection
     double m_startAngle = 0;          // rotate: mouse angle when the drag began
     QList<int> m_boxBase;             // box select: selection to add to (Ctrl/Shift)
+    QPointF m_mouseScreen;            // for the coordinates readout
+    bool m_mouseInside = false;
+    QVariantAnimation* m_frameAnim = nullptr;
 };
 
 } // namespace lumen

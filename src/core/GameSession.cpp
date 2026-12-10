@@ -32,6 +32,9 @@ bool GameSession::start(const Project& project)
     m_project = project;
     m_world.clear();
     m_world.background = project.background;
+    m_world.antialiasing = project.antialiasing;
+    if (project.destroyFallen)
+        m_world.fallenHeight = project.fallenHeight;
     m_physics = std::make_unique<PhysicsWorld>();   // a fresh simulation for every play
     m_input.clear();
     m_elapsed = 0;
@@ -53,7 +56,8 @@ bool GameSession::start(const Project& project)
     m_running = true;
     m_clock.start();
     m_lastFrameNs = m_clock.nsecsElapsed();
-    m_timer.start();
+    if (!m_manualStepping)
+        m_timer.start();
     emit started();
 
     if (!project.startScene.isEmpty()) {
@@ -84,12 +88,14 @@ void GameSession::stop()
     if (!m_running)
         return;
     m_timer.stop();
+    deleteWidgets();   // first: their signals call into the runtime
     m_runtime.reset();
     closeOwnedWindows();
     if (m_hostWindow)
         m_hostWindow->removeEventFilter(this);
     m_world.clear();
     m_world.background = m_project.background;
+    m_world.antialiasing = m_project.antialiasing;
     m_input.clear();
     m_running = false;
     m_paused = false;
@@ -100,6 +106,16 @@ void GameSession::restart()
 {
     const Project p = m_project;
     start(p);
+}
+
+GameSession::CommandResult GameSession::runCommand(const QString& code)
+{
+    if (!m_running || !m_runtime)
+        return {false, QStringLiteral("The game isn't running: press Play first"), false};
+    log().system("> " + code.trimmed());
+    const LuauRuntime::CommandResult r = m_runtime->runCommand(code);
+    emit ticked(0);   // repaint now, even while paused
+    return {r.ok, r.text, r.waiting};
 }
 
 void GameSession::setPaused(bool paused)
@@ -126,15 +142,24 @@ void GameSession::onFrame()
     }
 
     // Clamp so a long hitch (e.g. dragging the window) doesn't teleport things.
-    const double dt = std::min(realDt, 0.1);
+    advance(std::min(realDt, 0.1));
+}
+
+void GameSession::advance(double dt)
+{
+    if (!m_running)
+        return;
     m_elapsed += dt;
     if (m_runtime)
         m_runtime->update(dt);
     m_physics->step(m_world, dt);
     if (m_runtime) {
         m_runtime->dispatchCollisions(m_physics->takeHits());
+        m_runtime->dispatchSensorEvents(m_physics->takeSensorEvents());
         m_runtime->dispatchTouches();
     }
+    m_world.destroyFallen();
+    m_world.particles.update(dt, m_world.gravity);
     updateCamera(dt);
     emit ticked(dt);
 }
@@ -206,6 +231,63 @@ int GameSession::createWindow()
     return id;
 }
 
+// ------------------------------------------------------------------ widgets
+
+QWidget* GameSession::widgetParent(int windowId)
+{
+    if (windowId == MainWindowId)
+        return m_view;
+    GameWindowState* w = window(windowId);
+    return w && w->open ? w->widget.data() : nullptr;
+}
+
+int GameSession::addWidget(QWidget* widget, int windowId, int kind)
+{
+    const int id = m_nextWidgetId++;
+    m_widgets[id] = {widget, windowId, kind};
+    return id;
+}
+
+GameWidget* GameSession::widget(int id)
+{
+    auto it = m_widgets.find(id);
+    return it == m_widgets.end() ? nullptr : &it->second;
+}
+
+void GameSession::removeWidget(int id)
+{
+    auto it = m_widgets.find(id);
+    if (it == m_widgets.end())
+        return;
+    if (QWidget* w = it->second.widget) {
+        w->blockSignals(true);
+        w->deleteLater();
+        w->hide();
+    }
+    m_widgets.erase(it);
+}
+
+void GameSession::removeWidgetsOf(int windowId)
+{
+    std::vector<int> ids;
+    for (const auto& [id, gw] : m_widgets)
+        if (gw.windowId == windowId)
+            ids.push_back(id);
+    for (int id : ids)
+        removeWidget(id);
+}
+
+void GameSession::deleteWidgets()
+{
+    for (auto& [id, gw] : m_widgets)
+        if (QWidget* w = gw.widget) {
+            w->blockSignals(true);
+            delete w;
+        }
+    m_widgets.clear();
+    m_nextWidgetId = 1;
+}
+
 void GameSession::requestQuit()
 {
     // Queued: never stop the session from inside the script that asked.
@@ -232,6 +314,7 @@ bool GameSession::eventFilter(QObject* watched, QEvent* event)
                 continue;
             if (event->type() == QEvent::Close) {
                 state.open = false;
+                removeWidgetsOf(id);
                 if (m_runtime)
                     m_runtime->windowEvent(id, LuauRuntime::WindowEvent::Close);
             } else if (m_runtime) {

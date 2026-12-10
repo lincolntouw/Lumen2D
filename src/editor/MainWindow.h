@@ -7,6 +7,7 @@
 // Menus/actions are created in MainWindow.cpp: createActions() + createMenus().
 // To add a menu item, add a QAction there and connect it to a method here.
 
+#include "build/GameBuilder.h"
 #include "core/Project.h"
 
 #include <QMainWindow>
@@ -18,6 +19,8 @@ class QToolBar;
 
 namespace lumen {
 
+class BuildProgressBar;
+class BuildTask;
 class CenterTabs;
 class ExplorerPanel;
 class LandingPage;
@@ -41,6 +44,11 @@ private:
     void createWorkspace();
     void createDocks();
     void createActions();
+    void createFileActions();
+    void createEditActions();
+    void createViewActions();
+    void createBuildRunActions();
+    QAction* makeAction(const QString& text, const QKeySequence& keys = {}, const QIcon& icon = {});
     void createMenus();
     void createToolbar();
     void createStatusBar();
@@ -68,6 +76,7 @@ private:
     void play();
     void stop();
     void buildGame(bool demo);
+    void buildFinished(const BuildResult& result);
     void runLastBuild();
     void runProjectInPlayer();
     void openBuildsFolder();
@@ -88,6 +97,8 @@ private:
     bool m_inWorkspace = false;
     QByteArray m_workspaceState;   // dock layout, remembered while on the landing page
     QString m_lastBuildExe;
+    BuildTask* m_buildTask = nullptr;          // the build running in the background, if any
+    bool m_runAfterBuild = false;
 
     QStackedWidget* m_stack = nullptr;
     LandingPage* m_landing = nullptr;
@@ -100,9 +111,11 @@ private:
     QDockWidget* m_propertiesDock = nullptr;
     QDockWidget* m_outputDock = nullptr;
     QDockWidget* m_liveDock = nullptr;     // Live Explorer: shown while playing
+    QDockWidget* m_commandDock = nullptr;  // Command Bar (View menu): Luau in the running game
     QToolBar* m_toolbar = nullptr;
     QLabel* m_statusProject = nullptr;
     QLabel* m_statusCursor = nullptr;
+    BuildProgressBar* m_buildProgress = nullptr;
     QMenu* m_recentMenu = nullptr;
 
     struct Actions {

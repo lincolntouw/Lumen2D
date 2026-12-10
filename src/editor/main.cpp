@@ -11,6 +11,7 @@
 
 int main(int argc, char* argv[])
 {
+    Q_INIT_RESOURCE(editor);   // lumen_editor is a static library
     QApplication app(argc, argv);
     QApplication::setOrganizationName("Lumen2D");
     QApplication::setApplicationName("Lumen2D Studio");

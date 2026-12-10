@@ -21,7 +21,9 @@ SettingsDialog::SettingsDialog(QWidget* parent)
     , m_indentWith(new QComboBox)
     , m_indentWidth(new QSpinBox)
     , m_autocomplete(new QCheckBox("Show autocomplete suggestions while typing"))
+    , m_tableKeys(new QCheckBox("Always list the allowed keys when starting a new key in a table"))
     , m_wordWrap(new QCheckBox("Wrap long lines"))
+    , m_autoClose(new QCheckBox("Close brackets and quotes automatically"))
     , m_typeCheckMode(new QComboBox)
     , m_lintWarnings(new QCheckBox("Show lint warnings (unused variables, unreachable code, ...)"))
     , m_saveBeforePlay(new QCheckBox("Save all scripts before Play"))
@@ -47,7 +49,13 @@ SettingsDialog::SettingsDialog(QWidget* parent)
     editorForm->addRow("Indent with", m_indentWith);
     editorForm->addRow("Indent / tab width", m_indentWidth);
     editorForm->addRow(m_autocomplete);
+    m_tableKeys->setToolTip("After { , or a new line in a table like world.spawn({ ... }) or Joint.chain(a, nil, { ... }),\n"
+                            "show the keys it takes (with their docs) before you type anything.\n"
+                            "Keys you already wrote in that table are left out.");
+    editorForm->addRow(m_tableKeys);
+    connect(m_autocomplete, &QCheckBox::toggled, m_tableKeys, &QWidget::setEnabled);
     editorForm->addRow(m_wordWrap);
+    editorForm->addRow(m_autoClose);
 
     m_typeCheckMode->addItems({"No checking  (--!nocheck)", "Nonstrict  (--!nonstrict, default)", "Strict  (--!strict)"});
     auto* typing = new QGroupBox("Type Checking");
@@ -95,7 +103,10 @@ void SettingsDialog::loadFromSettings()
     m_indentWith->setCurrentIndex(s.useTabs ? 1 : 0);
     m_indentWidth->setValue(s.indentWidth);
     m_autocomplete->setChecked(s.autocomplete);
+    m_tableKeys->setChecked(s.tableKeySuggestions);
+    m_tableKeys->setEnabled(s.autocomplete);
     m_wordWrap->setChecked(s.wordWrap);
+    m_autoClose->setChecked(s.autoClose);
     m_typeCheckMode->setCurrentIndex(s.typeCheckMode);
     m_lintWarnings->setChecked(s.showLintWarnings);
     m_saveBeforePlay->setChecked(s.saveBeforePlay);
@@ -111,7 +122,9 @@ void SettingsDialog::applyToSettings()
     s.useTabs = m_indentWith->currentIndex() == 1;
     s.indentWidth = m_indentWidth->value();
     s.autocomplete = m_autocomplete->isChecked();
+    s.tableKeySuggestions = m_tableKeys->isChecked();
     s.wordWrap = m_wordWrap->isChecked();
+    s.autoClose = m_autoClose->isChecked();
     s.typeCheckMode = m_typeCheckMode->currentIndex();
     s.showLintWarnings = m_lintWarnings->isChecked();
     s.saveBeforePlay = m_saveBeforePlay->isChecked();

@@ -3,14 +3,17 @@
 #include "CenterTabs.h"
 #include "EditorSettings.h"
 #include "ExplorerPanel.h"
-#include "Icons.h"
+#include "core/Icons.h"
 #include "LandingPage.h"
 #include "NewProjectDialog.h"
-#include "PropertiesPanel.h"
+#include "core/widgets/PropertiesPanel.h"
+#include "PropertyProviders.h"
 #include "RecentProjects.h"
 #include "SettingsDialog.h"
 #include "ViewportPanel.h"
 #include "build/BuildDialog.h"
+#include "build/BuildTask.h"
+#include "ImageDocument.h"
 #include "build/GameBuilder.h"
 #include "script/CodeEditor.h"
 #include "script/FindBar.h"
@@ -19,6 +22,8 @@
 #include "core/GameSession.h"
 #include "core/LogBus.h"
 #include "core/Theme.h"
+#include "core/widgets/CommandBar.h"
+#include "core/GameView.h"
 #include "core/widgets/LiveExplorer.h"
 #include "core/widgets/OutputView.h"
 #include "scene/SceneDocument.h"
@@ -29,6 +34,8 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDockWidget>
+#include <QFile>
+#include <QFileInfo>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -37,6 +44,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QProcess>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -112,6 +120,7 @@ void MainWindow::createDocks()
 {
     m_explorer = new ExplorerPanel;
     m_properties = new PropertiesPanel;
+    m_properties->setPathProvider(propertiesFor);
     m_output = new OutputView;
     m_output->setLinksEnabled(true);
     connect(m_output, &OutputView::locationClicked, this, &MainWindow::openScriptLocation);
@@ -165,6 +174,22 @@ void MainWindow::createDocks()
         }
     });
 
+    // Command Bar: one line of Luau in the running game. Off until View > Command Bar.
+    auto* commandBar = new CommandBar(m_viewport->session());
+    m_commandDock = makeDock("Command Bar", "CommandBarDock", commandBar);
+    m_commandDock->hide();
+    connect(m_commandDock->toggleViewAction(), &QAction::triggered, this, [this, commandBar](bool on) {
+        if (!on)
+            return;
+        // A layout saved before this dock existed leaves it nowhere useful.
+        if (!m_commandDock->isFloating() && dockWidgetArea(m_commandDock) == Qt::NoDockWidgetArea) {
+            addDockWidget(Qt::BottomDockWidgetArea, m_commandDock);
+            splitDockWidget(m_outputDock, m_commandDock, Qt::Vertical);
+        }
+        m_commandDock->raise();
+        commandBar->focusInput();
+    });
+
     resetLayout();
 
     connect(m_explorer, &ExplorerPanel::fileActivated, m_tabs, &CenterTabs::openFile);
@@ -188,6 +213,12 @@ void MainWindow::resetLayout()
     removeDockWidget(m_liveDock);
     tabifyDockWidget(m_explorerDock, m_liveDock);
     m_liveDock->setVisible(m_viewport->isPlaying() && EditorSettings::instance().showLiveExplorerOnPlay);
+    const bool commandBarOn = m_commandDock->isVisible();
+    m_commandDock->setFloating(false);
+    removeDockWidget(m_commandDock);
+    addDockWidget(Qt::BottomDockWidgetArea, m_commandDock);
+    splitDockWidget(m_outputDock, m_commandDock, Qt::Vertical);
+    m_commandDock->setVisible(commandBarOn);
     resizeDocks({m_explorerDock}, {320}, Qt::Horizontal);
     resizeDocks({m_outputDock}, {190}, Qt::Vertical);
     if (m_inWorkspace)
@@ -195,15 +226,24 @@ void MainWindow::resetLayout()
             d->show();
 }
 
+QAction* MainWindow::makeAction(const QString& text, const QKeySequence& keys, const QIcon& icon)
+{
+    auto* act = new QAction(icon, text, this);
+    act->setShortcut(keys);
+    return act;
+}
+
 void MainWindow::createActions()
 {
-    auto make = [this](const QString& text, const QKeySequence& keys = {}, const QIcon& icon = {}) {
-        auto* act = new QAction(icon, text, this);
-        act->setShortcut(keys);
-        return act;
-    };
+    createFileActions();
+    createEditActions();
+    createViewActions();
+    createBuildRunActions();
+}
 
-    // File
+void MainWindow::createFileActions()
+{
+    auto make = [this](const QString& text, const QKeySequence& keys = {}, const QIcon& icon = {}) { return makeAction(text, keys, icon); };
     a.newProject   = make("New Project...", QKeySequence("Ctrl+Shift+N"), icons::project());
     a.openProject  = make("Open Project...", QKeySequence::Open, icons::get("folder-open"));
     a.openFolder   = make("Open Folder...", QKeySequence("Ctrl+K, Ctrl+O"), icons::get("folder"));
@@ -232,8 +272,11 @@ void MainWindow::createActions()
     connect(a.settings, &QAction::triggered, this, &MainWindow::openSettings);
     connect(a.closeProject, &QAction::triggered, this, [this] { closeProject(); });
     connect(a.exit, &QAction::triggered, this, &QWidget::close);
+}
 
-    // Edit
+void MainWindow::createEditActions()
+{
+    auto make = [this](const QString& text, const QKeySequence& keys = {}, const QIcon& icon = {}) { return makeAction(text, keys, icon); };
     a.undo          = make("Undo", QKeySequence::Undo, icons::get("undo"));
     a.redo          = make("Redo", QKeySequence::Redo, icons::get("redo"));
     a.cut           = make("Cut", QKeySequence::Cut, icons::get("scissors"));
@@ -252,10 +295,12 @@ void MainWindow::createActions()
     // In a scene tab, Undo/Redo apply to the scene (unless you're typing in a text field).
     connect(a.undo, &QAction::triggered, this, [this] {
         SceneDocument* s = m_tabs->currentScene();
+        if (auto* img = qobject_cast<ImageDocument*>(m_tabs->currentWidget())) { img->undo(); return; }
         if (s && !qobject_cast<QLineEdit*>(QApplication::focusWidget())) s->undo(); else editCommand("undo");
     });
     connect(a.redo, &QAction::triggered, this, [this] {
         SceneDocument* s = m_tabs->currentScene();
+        if (auto* img = qobject_cast<ImageDocument*>(m_tabs->currentWidget())) { img->redo(); return; }
         if (s && !qobject_cast<QLineEdit*>(QApplication::focusWidget())) s->redo(); else editCommand("redo");
     });
     connect(a.cut, &QAction::triggered, this, [this] { editCommand("cut"); });
@@ -283,21 +328,31 @@ void MainWindow::createActions()
     connect(a.toggleComment, &QAction::triggered, this, [this] {
         if (ScriptDocument* d = m_tabs->currentDocument()) d->editor()->toggleComment();
     });
+}
 
-    // View
+void MainWindow::createViewActions()
+{
+    auto make = [this](const QString& text, const QKeySequence& keys = {}, const QIcon& icon = {}) { return makeAction(text, keys, icon); };
     a.zoomIn      = make("Zoom In", QKeySequence("Ctrl+="), icons::get("zoom-in"));
     a.zoomOut     = make("Zoom Out", QKeySequence("Ctrl+-"), icons::get("zoom-out"));
     a.clearOutput = make("Clear Output", QKeySequence("Ctrl+Shift+L"), icons::get("eraser"));
     a.resetLayout = make("Reset Layout", {}, icons::get("layout"));
     connect(a.zoomIn, &QAction::triggered, this, [this] {
         if (ScriptDocument* d = m_tabs->currentDocument()) d->editor()->zoomIn(1);
+        else if (auto* img = qobject_cast<ImageDocument*>(m_tabs->currentWidget())) img->zoomStep(1);
     });
     connect(a.zoomOut, &QAction::triggered, this, [this] {
         if (ScriptDocument* d = m_tabs->currentDocument()) d->editor()->zoomOut(1);
+        else if (auto* img = qobject_cast<ImageDocument*>(m_tabs->currentWidget())) img->zoomStep(-1);
     });
     connect(a.clearOutput, &QAction::triggered, m_output, &QPlainTextEdit::clear);
     connect(a.resetLayout, &QAction::triggered, this, &MainWindow::resetLayout);
+}
 
+// Build, Run and Help
+void MainWindow::createBuildRunActions()
+{
+    auto make = [this](const QString& text, const QKeySequence& keys = {}, const QIcon& icon = {}) { return makeAction(text, keys, icon); };
     // Build
     a.build      = make("Build Game...", QKeySequence("Ctrl+Shift+B"), icons::build());
     a.buildDemo  = make("Build Demo...", QKeySequence("Ctrl+Alt+B"), icons::get("bug"));
@@ -368,6 +423,15 @@ void MainWindow::createMenus()
     view->addAction(m_propertiesDock->toggleViewAction());
     view->addAction(m_outputDock->toggleViewAction());
     view->addAction(m_liveDock->toggleViewAction());
+    view->addAction(m_commandDock->toggleViewAction());
+    view->addSeparator();
+    QAction* physicsOutlines = view->addAction("Physics Outlines");
+    physicsOutlines->setCheckable(true);
+    physicsOutlines->setToolTip("While playing: collision boxes, velocities and joints (Ctrl+3 in demo builds)");
+    connect(physicsOutlines, &QAction::toggled, this, [this](bool on) {
+        m_viewport->view()->setPhysicsVisible(on);
+        m_viewport->view()->setStatsVisible(on);
+    });
     view->addSeparator();
     view->addAction(a.zoomIn);
     view->addAction(a.zoomOut);
@@ -413,8 +477,14 @@ void MainWindow::createStatusBar()
 {
     m_statusProject = new QLabel;
     m_statusCursor = new QLabel;
+    m_buildProgress = new BuildProgressBar;
     statusBar()->addWidget(m_statusProject, 1);
+    statusBar()->addPermanentWidget(m_buildProgress);
     statusBar()->addPermanentWidget(m_statusCursor);
+    connect(m_buildProgress, &BuildProgressBar::cancelRequested, this, [this] {
+        if (m_buildTask)
+            m_buildTask->cancel();
+    });
     connect(m_tabs, &CenterTabs::cursorInfoChanged, m_statusCursor, &QLabel::setText);
 }
 
@@ -427,7 +497,7 @@ void MainWindow::showLanding()
     m_inWorkspace = false;
     m_landing->refreshRecent();
     m_stack->setCurrentWidget(m_landing);
-    for (QDockWidget* d : {m_explorerDock, m_propertiesDock, m_outputDock})
+    for (QDockWidget* d : {m_explorerDock, m_propertiesDock, m_outputDock, m_commandDock})
         d->hide();
     m_toolbar->hide();
     updateActions();
@@ -467,8 +537,8 @@ void MainWindow::updateActions()
         act->setEnabled(doc);
     a.play->setEnabled(project && !playing);
     a.stop->setEnabled(playing);
-    a.build->setEnabled(project);
-    a.buildDemo->setEnabled(project);
+    a.build->setEnabled(project && !m_buildTask);       // one build at a time
+    a.buildDemo->setEnabled(project && !m_buildTask);
     a.openBuilds->setEnabled(project);
     a.runInPlayer->setEnabled(project);
     a.runLastBuild->setEnabled(!m_lastBuildExe.isEmpty());
@@ -564,6 +634,22 @@ bool MainWindow::openProject(const QString& dir)
     showWorkspace();
 
     log().system("Opened project " + QDir::toNativeSeparators(p.rootDir));
+
+    // types/lumen.d.luau (for VS Code + luau-lsp) is a copy of Studio's API
+    // types: keep it matching this version of the engine.
+    const QString typesFile = p.absolute("types/lumen.d.luau");
+    if (QFile::exists(typesFile)) {
+        QFile builtIn(":/api/lumen.d.luau");
+        QFile current(typesFile);
+        if (builtIn.open(QIODevice::ReadOnly) && current.open(QIODevice::ReadOnly)) {
+            const QByteArray latest = builtIn.readAll();
+            const bool stale = current.readAll() != latest;
+            current.close();
+            QSaveFile out(typesFile);
+            if (stale && out.open(QIODevice::WriteOnly) && out.write(latest) == latest.size() && out.commit())
+                log().system("Updated types/lumen.d.luau to this version of the API");
+        }
+    }
     if (!p.hasProjectFile())
         log().warning("This folder has no project.lumen, so default settings are used "
                       "(main script: " + p.mainScript + "). See docs/PROJECT_FORMAT.md.");
@@ -651,19 +737,66 @@ void MainWindow::buildGame(bool demo)
     if (dlg.exec() != QDialog::Accepted)
         return;
 
+    // Remember the icon in project.lumen. An image from outside the project is
+    // copied into assets/ first, so the project stays self-contained.
+    QString icon = dlg.iconPath();
+    if (QDir::isAbsolutePath(icon)) {
+        const QString rel = QDir(m_project.rootDir).relativeFilePath(icon);
+        if (!rel.startsWith("..") && !QDir::isAbsolutePath(rel)) {
+            icon = rel;
+        } else {
+            const QFileInfo src(icon);
+            QDir().mkpath(m_project.absolute("assets"));
+            QString target = "assets/" + src.fileName();
+            for (int n = 2; QFile::exists(m_project.absolute(target)); ++n)
+                target = QStringLiteral("assets/%1 (%2).%3").arg(src.completeBaseName()).arg(n).arg(src.suffix());
+            if (!QFile::copy(src.absoluteFilePath(), m_project.absolute(target))) {
+                QMessageBox::warning(this, "Build", "Couldn't copy the icon into the project's assets folder.");
+                return;
+            }
+            log().system("Copied the icon into the project: " + target);
+            icon = target;
+        }
+    }
+    if (icon != m_project.icon) {
+        m_project.icon = icon;
+        QString error;
+        if (!m_project.save(&error))
+            log().warning("Couldn't save the icon to project.lumen: " + error);
+    }
+
     m_tabs->saveAll();
     m_outputDock->show();
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    const BuildResult result = GameBuilder::build(m_project, dlg.options());
-    QApplication::restoreOverrideCursor();
 
+    // Build on a worker thread; the status bar shows how it's going.
+    m_runAfterBuild = dlg.runAfterBuild();
+    m_buildTask = new BuildTask(m_project, dlg.options(), this);
+    connect(m_buildTask, &BuildTask::progress, m_buildProgress, &BuildProgressBar::setProgress);
+    connect(m_buildTask, &BuildTask::finished, this, &MainWindow::buildFinished);
+    m_buildProgress->begin(QStringLiteral("Building %1%2").arg(m_project.name, demo ? " (demo)" : ""));
+    m_buildTask->start();
+    updateActions();
+}
+
+void MainWindow::buildFinished(const BuildResult& result)
+{
+    m_buildTask->deleteLater();
+    m_buildTask = nullptr;
+    updateActions();
+
+    if (result.cancelled) {
+        m_buildProgress->finish(false, "Build cancelled");
+        return;
+    }
     if (!result.ok) {
+        m_buildProgress->finish(false, "Build failed - see Output");
         QMessageBox::warning(this, "Build failed", result.error);
         return;
     }
+    m_buildProgress->finish(true, "Built " + QFileInfo(result.exePath).fileName());
     m_lastBuildExe = result.exePath;
     updateActions();
-    if (dlg.runAfterBuild())
+    if (m_runAfterBuild)
         runLastBuild();
 }
 
@@ -748,6 +881,9 @@ void MainWindow::reloadProjectSettings()
     m_project = p;
     m_viewport->setProjectBackground(p.background);
     m_tabs->reloadIfUnmodified(p.projectFilePath());
+    for (EditorDocument* doc : m_tabs->editorDocuments())
+        if (auto* scene = qobject_cast<SceneDocument*>(doc))
+            scene->applyProjectSettings(p);
     updateTitle();
     log().system("Project settings updated");
 }
@@ -788,6 +924,10 @@ void MainWindow::closeEvent(QCloseEvent* e)
         return;
     }
     m_viewport->stop();
+    if (m_buildTask) {   // don't leave a half-copied build behind
+        m_buildTask->cancel();
+        m_buildTask->wait();
+    }
 
     QSettings settings;
     settings.setValue("window/geometry", saveGeometry());

@@ -9,6 +9,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
+# Compile the files of each target in parallel (MSBuild only builds targets in parallel otherwise).
+if(MSVC)
+    add_compile_options(/MP)
+endif()
+
 # Everything lands in build/bin/<Config>/ so the editor can find the player
 # runtime next to itself (bin/<Config>/runtime/). See docs/ARCHITECTURE.md.
 set(LUMEN_BIN_DIR "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
@@ -23,3 +28,11 @@ include(cmake/Deploy.cmake)
 add_subdirectory(src/core)
 add_subdirectory(src/player)
 add_subdirectory(src/editor)
+
+# Automated tests (QtTest + CTest): cmake --build build --config Debug, then
+#   ctest --test-dir build -C Debug --output-on-failure   (or tools\test.bat)
+option(LUMEN_BUILD_TESTS "Build the tests in tests/" ON)
+if(LUMEN_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

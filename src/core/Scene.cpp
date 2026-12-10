@@ -1,5 +1,7 @@
 #include "core/Scene.h"
 
+#include "core/EntityProperties.h"
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -14,84 +16,19 @@ namespace lumen {
 QJsonObject Scene::toJson(const Entity& e)
 {
     // Only write what differs from the defaults: keeps files short and readable.
-    const Entity d;
     QJsonObject o;
-    o["name"] = e.name;
-    o["x"] = e.x;
-    o["y"] = e.y;
-    if (e.w != d.w) o["w"] = e.w;
-    if (e.h != d.h) o["h"] = e.h;
-    if (e.rotation != d.rotation) o["rotation"] = e.rotation;
-    if (e.color != d.color)
-        o["color"] = e.color.alpha() == 255 ? e.color.name() : e.color.name(QColor::HexArgb);
-    if (!e.image.isEmpty()) o["image"] = e.image;
-    if (!e.text.isEmpty()) o["text"] = e.text;
-    if (!e.font.isEmpty()) o["font"] = e.font;
-    if (e.textSize != d.textSize) o["textSize"] = e.textSize;
-    if (e.textColor != d.textColor)
-        o["textColor"] = e.textColor.alpha() == 255 ? e.textColor.name() : e.textColor.name(QColor::HexArgb);
-    if (e.bold) o["bold"] = true;
-    if (e.italic) o["italic"] = true;
-    if (e.underline) o["underline"] = true;
-    if (e.textScaled) o["textScaled"] = true;
-    if (e.textWrap != d.textWrap) o["textWrap"] = e.textWrap;
-    if (e.textXAlign != d.textXAlign) o["textXAlign"] = textAlignName(e.textXAlign, true);
-    if (e.textYAlign != d.textYAlign) o["textYAlign"] = textAlignName(e.textYAlign, false);
-    if (e.visible != d.visible) o["visible"] = e.visible;
-    if (e.z != d.z) o["z"] = e.z;
-    if (e.solid != d.solid) o["solid"] = e.solid;
-    if (e.physics != d.physics) o["physics"] = e.physics;
-    if (e.gravityScale != d.gravityScale) o["gravityScale"] = e.gravityScale;
-    if (e.anchored != d.anchored) o["anchored"] = e.anchored;
-    if (e.mass != d.mass) o["mass"] = e.mass;
-    if (e.friction != d.friction) o["friction"] = e.friction;
-    if (e.bounciness != d.bounciness) o["bounciness"] = e.bounciness;
-    if (e.lockRotation != d.lockRotation) o["lockRotation"] = e.lockRotation;
-    if (e.folder) o["folder"] = true;
+    for (const EntityProperty& p : entityProperties())
+        if (p.in(EntityProperty::Saved) && (p.alwaysSaved || !p.isDefault(e)))
+            o[p.key] = p.toJson(e);
     return o;
 }
 
 Entity Scene::fromJson(const QJsonObject& o)
 {
     Entity e;
-    e.name = o.value("name").toString(e.name);
-    e.x = o.value("x").toDouble(e.x);
-    e.y = o.value("y").toDouble(e.y);
-    e.w = o.value("w").toDouble(e.w);
-    e.h = o.value("h").toDouble(e.h);
-    e.rotation = o.value("rotation").toDouble(e.rotation);
-    if (o.contains("color")) {
-        const QColor c(o.value("color").toString());
-        if (c.isValid()) e.color = c;
-    }
-    e.image = o.value("image").toString();
-    e.text = o.value("text").toString();
-    e.font = o.value("font").toString();
-    if (const double s = o.value("textSize").toDouble(e.textSize); s > 0)
-        e.textSize = s;
-    if (o.contains("textColor")) {
-        const QColor c(o.value("textColor").toString());
-        if (c.isValid()) e.textColor = c;
-    }
-    e.bold = o.value("bold").toBool(false);
-    e.italic = o.value("italic").toBool(false);
-    e.underline = o.value("underline").toBool(false);
-    e.textScaled = o.value("textScaled").toBool(false);
-    e.textWrap = o.value("textWrap").toBool(e.textWrap);
-    parseTextAlign(o.value("textXAlign").toString(), true, &e.textXAlign);    // unknown: keeps the default
-    parseTextAlign(o.value("textYAlign").toString(), false, &e.textYAlign);
-    e.visible = o.value("visible").toBool(e.visible);
-    e.z = o.value("z").toInt(e.z);
-    e.solid = o.value("solid").toBool(e.solid);
-    e.physics = o.value("physics").toBool(e.physics);
-    e.gravityScale = o.value("gravityScale").toDouble(e.gravityScale);
-    e.anchored = o.value("anchored").toBool(e.anchored);
-    e.friction = std::max(0.0, o.value("friction").toDouble(e.friction));
-    e.bounciness = std::max(0.0, o.value("bounciness").toDouble(e.bounciness));
-    e.lockRotation = o.value("lockRotation").toBool(e.lockRotation);
-    if (const double m = o.value("mass").toDouble(e.mass); m > 0)
-        e.mass = m;
-    e.folder = o.value("folder").toBool(false);
+    for (const EntityProperty& p : entityProperties())
+        if (p.in(EntityProperty::Saved))
+            p.fromJson(e, o.value(p.key));
     return e;
 }
 

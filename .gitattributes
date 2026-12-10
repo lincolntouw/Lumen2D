@@ -1,0 +1,22 @@
+# Line endings: LF in the repository and in your checkout for everything
+# (overrides core.autocrlf), except batch files, which cmd.exe wants as CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Never touch binary files.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.bmp binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.ttc binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.lnk binary
+*.exe binary
+*.dll binary

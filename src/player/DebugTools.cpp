@@ -3,6 +3,7 @@
 #include "core/GameSession.h"
 #include "core/GameView.h"
 #include "core/LogBus.h"
+#include "core/widgets/CommandBar.h"
 #include "core/widgets/LiveExplorer.h"
 #include "core/widgets/OutputView.h"
 
@@ -17,7 +18,8 @@ const char* kHelp =
     "F1\tShow this help\n"
     "Ctrl+1\tOutput window\n"
     "Ctrl+2\tLive Explorer\n"
-    "Ctrl+3\tFPS / stats overlay\n"
+    "Ctrl+3\tFPS / stats overlay + physics outlines\n"
+    "Ctrl+4\tCommand Bar (run Luau in the game)\n"
     "Ctrl+P\tPause / resume\n"
     "Ctrl+R\tRestart game";
 
@@ -36,16 +38,20 @@ DebugTools::DebugTools(QWidget* window, GameSession* session, GameView* view)
     , m_view(view)
     , m_output(new OutputView)        // created now so it records logs from startup
     , m_explorer(new LiveExplorer(session))
+    , m_commandBar(new CommandBar(session))
 {
     makeToolWindow(m_output, window);
     m_output->setWindowTitle("Output");
     m_output->resize(560, 300);
     makeToolWindow(m_explorer, window);
+    makeToolWindow(m_commandBar, window);
+    m_commandBar->resize(620, m_commandBar->sizeHint().height());
 
     bind("F1", &DebugTools::showHelp);
     bind("Ctrl+1", &DebugTools::toggleOutput);
     bind("Ctrl+2", &DebugTools::toggleLiveExplorer);
     bind("Ctrl+3", &DebugTools::toggleStats);
+    bind("Ctrl+4", &DebugTools::toggleCommandBar);
     bind("Ctrl+P", &DebugTools::togglePause);
     bind("Ctrl+R", &DebugTools::restart);
 
@@ -71,7 +77,21 @@ static void toggleWindow(QWidget* w)
 
 void DebugTools::toggleOutput()       { toggleWindow(m_output); }
 void DebugTools::toggleLiveExplorer() { toggleWindow(m_explorer); }
-void DebugTools::toggleStats()        { m_view->setStatsVisible(!m_view->statsVisible()); }
+void DebugTools::toggleCommandBar()
+{
+    toggleWindow(m_commandBar);
+    if (m_commandBar->isVisible()) {
+        m_commandBar->activateWindow();
+        m_commandBar->focusInput();
+    }
+}
+
+void DebugTools::toggleStats()
+{
+    const bool on = !m_view->statsVisible();
+    m_view->setStatsVisible(on);
+    m_view->setPhysicsVisible(on);   // collision boxes, velocities, joints
+}
 void DebugTools::togglePause()        { m_session->setPaused(!m_session->isPaused()); }
 
 void DebugTools::restart()

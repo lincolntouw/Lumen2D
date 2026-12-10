@@ -1,7 +1,8 @@
 #pragma once
 // LiveExplorer: the entities of a running game, as a tree (children under
-// their parent), and the selected entity's properties, live. Properties can be
-// edited while the game runs: double-click a value (or tick a checkbox) and
+// their parent, folders collapsed until opened), and the selected entity's
+// properties, live. The property list is Studio's Properties panel with the
+// same rows as the scene editor (core/EntityPropertyRows.h): edit a value and
 // the game uses it from the next frame. The selection is outlined in the game.
 //
 // Used in two places: the player's Ctrl+2 window (demo builds and "Run in
@@ -9,10 +10,9 @@
 
 #include <QWidget>
 
-#include <functional>
+#include <map>
 #include <vector>
 
-class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QToolButton;
@@ -22,6 +22,7 @@ class QTreeWidgetItem;
 namespace lumen {
 
 class GameSession;
+class PropertiesPanel;
 struct Entity;
 
 class LiveExplorer : public QWidget
@@ -30,17 +31,10 @@ class LiveExplorer : public QWidget
 public:
     explicit LiveExplorer(GameSession* session, QWidget* parent = nullptr);
 
-    // One editable (or read-only) property row.
-    struct Property
-    {
-        enum Type { ReadOnly, Text, Number, Integer, Bool, Color };
-        QString group;
-        QString name;
-        Type type = ReadOnly;
-        std::function<QString(const Entity&)> get;
-        // Returns an error message, or empty on success.
-        std::function<QString(Entity&, const QString&)> set;
-    };
+    // For tests.
+    QTreeWidget* entityTree() const { return m_entities; }
+    PropertiesPanel* properties() const { return m_properties; }
+    void refreshNow() { refresh(); }
 
 protected:
     void showEvent(QShowEvent*) override;
@@ -49,13 +43,10 @@ protected:
 private:
     void refresh();
     void rebuildTree();
-    void buildProperties();
-    void updatePropertyValues();
-    int selectedId() const;
-    void select(int id);
-    void onPropertyChanged(QTreeWidgetItem* item, int column);
-    void onPropertyDoubleClicked(QTreeWidgetItem* item, int column);
-    void apply(int propertyIndex, const QString& value);
+    void showProperties();
+    int selectedId() const;      // entity id, or 0 (also for joints)
+    int selectedJoint() const;   // joint handle, or 0
+    void showJointProperties(int joint);
     void destroySelected();
     void updateButtons();
 
@@ -63,16 +54,16 @@ private:
     QLineEdit* m_filter;
     QLabel* m_count;
     QTreeWidget* m_entities;
-    QTreeWidget* m_properties;
-    QLabel* m_status;
+    PropertiesPanel* m_properties;
     QToolButton* m_pause;
     QToolButton* m_destroy;
     class QTimer* m_timer;
 
-    std::vector<Property> m_props;
     std::vector<std::pair<int, int>> m_structure;   // (id, parent) of every entity, to spot changes
-    int m_propsFor = 0;                             // entity the property rows were built for
-    bool m_updating = false;
+    std::vector<int> m_jointStructure;              // joint handles, likewise
+    int m_propsForJoint = 0;
+    std::map<int, bool> m_expanded;                  // entities the user opened / closed
+    int m_propsFor = 0;                              // entity the property rows are for
 };
 
 } // namespace lumen

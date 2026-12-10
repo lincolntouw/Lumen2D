@@ -109,6 +109,11 @@ void setWindowField(lua_State* L, int windowIdx, GameWindowState& w, const char*
     } else if (is("visible")) {
         w.visible = luaL_checkboolean(L, v);
         if (widget) widget->setVisible(w.visible);
+    } else if (is("antialiasing")) {
+        // Drawing, so only game.window has it (the world is drawn there).
+        if (!isMain(L, 1))
+            luaL_error(L, "antialiasing is a game.window property (it's how the world is drawn)");
+        world(L).antialiasing = luaL_checkboolean(L, v);
     } else if (is("alwaysOnTop")) {
         w.alwaysOnTop = luaL_checkboolean(L, v);
         if (widget) {
@@ -212,6 +217,13 @@ int windowOnResize(lua_State* L)
     return 0;
 }
 
+// window:add(kind, props?) -> Widget (api/Widget.cpp)
+int windowAdd(lua_State* L)
+{
+    checkOpenWindow(L, 1);
+    return windowAddWidget(L, checkWindowId(L, 1));
+}
+
 // ------------------------------------------------------------ metamethods
 
 int windowIndex(lua_State* L)
@@ -221,7 +233,8 @@ int windowIndex(lua_State* L)
 
     static const luaL_Reg methods[] = {
         {"show", windowShow}, {"hide", windowHide}, {"close", windowClose}, {"center", windowCenter},
-        {"focus", windowFocus}, {"onClose", windowOnClose}, {"onResize", windowOnResize}, {nullptr, nullptr},
+        {"focus", windowFocus}, {"onClose", windowOnClose}, {"onResize", windowOnResize}, {"add", windowAdd},
+        {nullptr, nullptr},
     };
     for (const luaL_Reg* m = methods; m->name; ++m)
         if (is(m->name)) {
@@ -245,6 +258,7 @@ int windowIndex(lua_State* L)
     else if (is("resizable"))   lua_pushboolean(L, w.resizable);
     else if (is("visible"))     lua_pushboolean(L, widget ? widget->isVisible() : w.visible);
     else if (is("alwaysOnTop")) lua_pushboolean(L, w.alwaysOnTop);
+    else if (is("antialiasing") && main) lua_pushboolean(L, world(L).antialiasing);
     else if (is("fullscreen"))  lua_pushboolean(L, widget ? widget->isFullScreen() : w.fullscreen);
     else if (is("opacity"))     lua_pushnumber(L, w.opacity);
     else if (is("background"))  pushColor(L, main ? world(L).background : w.background);

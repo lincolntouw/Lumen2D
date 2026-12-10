@@ -42,6 +42,30 @@ build\bin\Debug\
 
 The build runs `windeployqt` automatically, so both exes start without Qt on `PATH`.
 
+## Running the tests
+
+```powershell
+tools\test.bat                 # builds Debug, then runs every test
+tools\test.bat -R physics      # only tests whose name contains "physics"
+tools\test.bat -V              # print every check, not just failures
+```
+
+or, after building, `ctest --test-dir build -C Debug --output-on-failure`. The tests are in
+`tests/`, one QtTest program per area:
+
+| Test | Checks |
+|---|---|
+| `test_script` | The Luau API: `Enum`, entity properties, `screenSpace`, hierarchy, the Command Bar |
+| `test_physics` | Landing on platform edges/corners without sinking, running over tile seams without bumps |
+| `test_scene` | Every entity property survives a `.scene` save + load; `project.lumen`; the property table |
+| `test_editor` | Script editor keys (Alt+Up/Down, auto-close, box selection, ...), image tab, scene properties, templates, autocomplete data, type checker |
+| `test_build` | Exporting a game: exe, icon, demo flag, progress, cancelling, the worker thread |
+
+They run without opening windows (`QT_QPA_PLATFORM=offscreen`) and step games in fixed
+1/60 s frames, so results are the same on every PC. A game in a test is a few lines of Luau
+that `print("T name", ...)`; the test reads those lines back (`tests/TestUtil.h`). Turn the
+tests off with `-DLUMEN_BUILD_TESTS=OFF`.
+
 ## Working in Visual Studio
 
 Open `build\Lumen2D.slnx` (or `.sln`), right-click **Lumen2DStudio** and choose

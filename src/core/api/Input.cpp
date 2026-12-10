@@ -49,6 +49,14 @@ int inputMousePosition(lua_State* L)
     return 2;
 }
 
+int inputMouseScreenPosition(lua_State* L)
+{
+    const QPointF p = runtime(L)->session()->input().mouseScreen;
+    lua_pushnumber(L, p.x());
+    lua_pushnumber(L, p.y());
+    return 2;
+}
+
 } // namespace
 
 void registerInput(lua_State* L)
@@ -57,6 +65,7 @@ void registerInput(lua_State* L)
         {"isKeyDown", inputIsKeyDown},
         {"isMouseDown", inputIsMouseDown},
         {"mousePosition", inputMousePosition},
+        {"mouseScreenPosition", inputMouseScreenPosition},
         {nullptr, nullptr},
     };
     luaL_register(L, "input", lib);

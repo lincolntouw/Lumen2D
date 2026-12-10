@@ -77,7 +77,7 @@ const char* kStyleSheet = R"(
     QTabBar::close-button:hover { background: @hover@; }
 
     QToolBar { background: @window@; border-bottom: 1px solid @border@; spacing: 4px; padding: 3px; }
-    QToolButton { padding: 4px 8px; border-radius: 3px; }
+    QToolButton { padding      : 3px -1px  3px  3px ; border-radius: 3px; }
     QToolButton:hover { background: @hover@; }
     QToolButton:checked { background: @accent@; }
     QMenuBar { background: @window@; border-bottom: 1px solid @border@; }

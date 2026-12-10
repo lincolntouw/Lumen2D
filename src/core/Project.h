@@ -16,9 +16,15 @@ struct Project
     QString rootDir;                         // absolute folder that contains project.lumen
     QString mainScript = "scripts/main.luau"; // relative to rootDir
     QString startScene;                      // optional .scene loaded before the main script
+    QString icon;                            // optional image used as the built exe's and the window's icon
     int windowWidth = 960;
     int windowHeight = 540;
     QColor background = QColor("#1e1e24");
+    bool antialiasing = true;                // smooth edges and text; off = crisp pixels (pixel art)
+    // Clean-up: physics bodies that fall below this y are destroyed (like
+    // Roblox's FallenPartsDestroyHeight). Scripts: world.setFallenHeight.
+    bool destroyFallen = false;
+    double fallenHeight = 5000;              // world pixels (y grows downwards)
 
     // Loads <dir>/project.lumen. If the folder has no project file, returns a
     // project with default settings (so any folder can be opened).

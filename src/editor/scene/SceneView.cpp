@@ -11,6 +11,7 @@
 #include <QPainter>
 #include <QSet>
 #include <QTransform>
+#include <QVariantAnimation>
 #include <QWheelEvent>
 #include <QtMath>
 
@@ -121,10 +122,54 @@ void SceneView::frameAll()
     for (const Entity& e : m_scene->entities)
         if (!e.folder)
             b |= outlineOf(e).boundingRect();
-    b.adjust(-40, -40, 40, 40);
-    m_zoom = std::clamp(std::min(width() / b.width(), height() / b.height()), 0.05, 8.0);
-    m_camera = b.center() - QPointF(width(), height()) / (2 * m_zoom);
-    update();
+    frameRect(b);
+}
+
+void SceneView::frameSelection()
+{
+    const QRectF b = bounds(m_selection);
+    if (m_selection.isEmpty() || !b.isValid())
+        frameAll();
+    else
+        frameRect(b);
+}
+
+void SceneView::frameRect(QRectF b)
+{
+    // Leave a margin, and don't zoom in absurdly far on tiny things.
+    const double margin = std::max(40.0, std::max(b.width(), b.height()) * 0.15);
+    b.adjust(-margin, -margin, margin, margin);
+    if (width() <= 0 || height() <= 0)
+        return;
+    const double zoom = std::clamp(std::min(width() / b.width(), height() / b.height()), 0.05, 4.0);
+    const QPointF centre = b.center();
+
+    const double startZoom = m_zoom;
+    const QPointF startCentre = viewCentre();
+    if (!m_frameAnim) {
+        m_frameAnim = new QVariantAnimation(this);
+        m_frameAnim->setDuration(180);
+        m_frameAnim->setEasingCurve(QEasingCurve::OutCubic);
+    }
+    m_frameAnim->stop();
+    m_frameAnim->disconnect(this);
+    m_frameAnim->setStartValue(0.0);
+    m_frameAnim->setEndValue(1.0);
+    connect(m_frameAnim, &QVariantAnimation::valueChanged, this, [=](const QVariant& v) {
+        const double t = v.toDouble();
+        // Zoom geometrically so it feels even, and keep the centre moving straight.
+        m_zoom = startZoom * std::pow(zoom / startZoom, t);
+        const QPointF c = startCentre + (centre - startCentre) * t;
+        m_camera = c - QPointF(width(), height()) / (2 * m_zoom);
+        update();
+    });
+    if (!isVisible()) {   // nothing to animate (e.g. right after opening)
+        m_zoom = zoom;
+        m_camera = centre - QPointF(width(), height()) / (2 * m_zoom);
+        update();
+        return;
+    }
+    m_frameAnim->start();
 }
 
 const QPixmap* SceneView::pixmap(const QString& relativePath)
@@ -240,7 +285,6 @@ void SceneView::rotateSelection(double degrees)
 
 void SceneView::paintEvent(QPaintEvent*)
 {
-    const theme::Colors& colors = theme::colors();
     QPainter p(this);
     p.fillRect(rect(), m_background);
     if (showGrid)
@@ -253,9 +297,17 @@ void SceneView::paintEvent(QPaintEvent*)
     p.drawText(screenRect.topLeft() + QPointF(4, -4), QStringLiteral("game screen %1 x %2")
                                                           .arg(m_gameSize.width()).arg(m_gameSize.height()));
 
+    paintEntities(p);
+    paintSelection(p);
+    paintHandles(p);
+    paintOverlay(p);
+}
+
+// The entities, in world space, by draw order.
+void SceneView::paintEntities(QPainter& p)
+{
     p.save();
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 1.0);
+    setEntityRenderHints(p, m_antialiasing, m_zoom);
     p.scale(m_zoom, m_zoom);
     p.translate(-m_camera);
     std::vector<int> order(m_scene->entities.size());
@@ -273,7 +325,13 @@ void SceneView::paintEvent(QPaintEvent*)
     p.setOpacity(1.0);
     p.restore();
 
-    // Outlines in screen space, so lines stay 1-2px at any zoom.
+}
+
+// Outlines in screen space, so lines stay 1-2px at any zoom: hover, selection,
+// and the children that move along with it.
+void SceneView::paintSelection(QPainter& p)
+{
+    const theme::Colors& colors = theme::colors();
     p.setRenderHint(QPainter::Antialiasing);
     p.setBrush(Qt::NoBrush);
     auto outline = [&](const Entity& e, const QPen& pen) {
@@ -308,7 +366,12 @@ void SceneView::paintEvent(QPaintEvent*)
         }
     }
 
-    // Resize handles (one entity) and the rotate handle (anything selected).
+}
+
+// Resize handles (one entity), the rotate handle and the selection's label.
+void SceneView::paintHandles(QPainter& p)
+{
+    const theme::Colors& colors = theme::colors();
     if (const Entity* e = entity(resizable())) {
         p.setBrush(Qt::white);
         p.setPen(QPen(colors.accent, 1.5));
@@ -340,6 +403,12 @@ void SceneView::paintEvent(QPaintEvent*)
         p.drawText(toScreen(selBounds.bottomLeft()) + QPointF(0, 16), label);
     }
 
+}
+
+// The box being dragged, the coordinates readout and the empty-scene hint.
+void SceneView::paintOverlay(QPainter& p)
+{
+    const theme::Colors& colors = theme::colors();
     if (m_drag == Drag::Box) {
         const QRectF box = QRectF(m_pressScreen, m_lastScreen).normalized();
         QColor fill = colors.accent;
@@ -347,6 +416,24 @@ void SceneView::paintEvent(QPaintEvent*)
         p.setBrush(fill);
         p.setPen(QPen(colors.accent, 1));
         p.drawRect(box);
+    }
+
+    // World coordinates under the mouse, and the zoom.
+    if (m_mouseInside) {
+        const QPointF w = toWorld(m_mouseScreen);
+        const QString text = QStringLiteral("x %1   y %2   %3%")
+                                 .arg(qRound(w.x())).arg(qRound(w.y())).arg(qRound(m_zoom * 100));
+        QFont f = font();
+        f.setFamily("Consolas");
+        p.setFont(f);
+        const QFontMetrics fm(f);
+        const QRect box(6, height() - fm.height() - 10, fm.horizontalAdvance(text) + 12, fm.height() + 4);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, 140));
+        p.drawRoundedRect(box, 3, 3);
+        p.setPen(QColor(255, 255, 255, 220));
+        p.drawText(box, Qt::AlignCenter, text);
+        p.setFont(font());
     }
 
     if (m_scene->entities.empty()) {
@@ -360,6 +447,8 @@ void SceneView::paintEvent(QPaintEvent*)
 
 void SceneView::mousePressEvent(QMouseEvent* e)
 {
+    if (m_frameAnim)
+        m_frameAnim->stop();   // the user takes over
     setFocus();
     m_pressScreen = m_lastScreen = e->position();
     m_pressWorld = toWorld(e->position());
@@ -425,9 +514,19 @@ void SceneView::mousePressEvent(QMouseEvent* e)
     snapshotMoving();
 }
 
+void SceneView::leaveEvent(QEvent* e)
+{
+    m_mouseInside = false;
+    update();
+    QWidget::leaveEvent(e);
+}
+
 void SceneView::mouseMoveEvent(QMouseEvent* e)
 {
     const QPointF pos = e->position();
+    m_mouseScreen = pos;
+    m_mouseInside = true;
+    update(QRect(0, height() - 40, 320, 40));   // the coordinates readout
     const QPointF world = toWorld(pos);
     const bool snapOn = snap && !(e->modifiers() & Qt::AltModifier);
     auto startDrag = [this](double threshold, const QPointF& pos) {
@@ -446,86 +545,20 @@ void SceneView::mouseMoveEvent(QMouseEvent* e)
         update();
         break;
 
-    case Drag::Move: {
-        if (!startDrag(3, pos))
-            break;
-        // The grabbed entity snaps to the grid; everything else keeps its offset to it.
-        auto anchor = std::find_if(m_dragStart.begin(), m_dragStart.end(), [this](const Entity& s) { return s.id == m_anchor; });
-        QPointF d = world - m_pressWorld;
-        if (anchor != m_dragStart.end())
-            d = QPointF(snapValue(anchor->x + d.x(), snapOn) - anchor->x, snapValue(anchor->y + d.y(), snapOn) - anchor->y);
-        for (const Entity& s : m_dragStart)
-            if (Entity* ent = entity(s.id)) {
-                ent->x = s.x + d.x();
-                ent->y = s.y + d.y();
-            }
-        update();
-        emit edited();
+    case Drag::Move:
+        if (startDrag(3, pos))
+            dragMove(world, snapOn);
         break;
-    }
 
-    case Drag::Rotate: {
-        if (!startDrag(2, pos))
-            break;
-        double delta = angleOf(world - m_pivot) - m_startAngle;
-        if (snapOn) {
-            if (m_dragStart.size() == 1) {   // one entity: land on whole 15 degree angles
-                const double target = std::round((m_dragStart[0].rotation + delta) / RotateSnap) * RotateSnap;
-                delta = target - m_dragStart[0].rotation;
-            } else {
-                delta = std::round(delta / RotateSnap) * RotateSnap;
-            }
-        }
-        QTransform turn;
-        turn.translate(m_pivot.x(), m_pivot.y());
-        turn.rotate(delta);
-        turn.translate(-m_pivot.x(), -m_pivot.y());
-        for (const Entity& s : m_dragStart)
-            if (Entity* ent = entity(s.id)) {
-                const QPointF c = turn.map(QPointF(s.x + s.w / 2, s.y + s.h / 2));
-                ent->x = c.x() - s.w / 2;
-                ent->y = c.y() - s.h / 2;
-                double r = std::fmod(s.rotation + delta, 360.0);
-                if (r > 180) r -= 360;
-                if (r <= -180) r += 360;
-                ent->rotation = std::abs(r) < 1e-9 ? 0 : r;
-            }
-        update();
-        emit edited();
+    case Drag::Rotate:
+        if (startDrag(2, pos))
+            dragRotate(world, snapOn);
         break;
-    }
 
-    case Drag::Resize: {
-        if (!startDrag(0, pos) || m_dragStart.empty())
-            break;
-        // Work in the entity's local frame as it was when the drag began, keeping
-        // the opposite corner fixed. Works for rotated entities too.
-        const Entity& s = m_dragStart[0];
-        const QTransform toLocal = localToWorld(s).inverted();
-        QPointF local = toLocal.map(world);
-        const double ax = (m_handle == 1 || m_handle == 2) ? -s.w / 2 : s.w / 2;   // anchor = opposite corner
-        const double ay = (m_handle >= 2) ? -s.h / 2 : s.h / 2;
-        double w = std::max(2.0, snapValue(std::abs(local.x() - ax), snapOn));
-        double h = std::max(2.0, snapValue(std::abs(local.y() - ay), snapOn));
-        if (e->modifiers() & Qt::ShiftModifier) {   // keep the aspect ratio
-            const double scale = std::max(w / s.w, h / s.h);
-            w = s.w * scale;
-            h = s.h * scale;
-        }
-        const double dirX = (m_handle == 1 || m_handle == 2) ? 1 : -1;
-        const double dirY = (m_handle >= 2) ? 1 : -1;
-        const QPointF newCentreLocal(ax + dirX * w / 2, ay + dirY * h / 2);
-        const QPointF centre = localToWorld(s).map(newCentreLocal);
-        if (Entity* ent = entity(s.id)) {
-            ent->w = w;
-            ent->h = h;
-            ent->x = centre.x() - w / 2;
-            ent->y = centre.y() - h / 2;
-        }
-        update();
-        emit edited();
+    case Drag::Resize:
+        if (startDrag(0, pos))
+            dragResize(world, snapOn, e->modifiers() & Qt::ShiftModifier);
         break;
-    }
 
     case Drag::Box: {
         const QRectF box = QRectF(m_pressWorld, world).normalized();
@@ -539,23 +572,108 @@ void SceneView::mouseMoveEvent(QMouseEvent* e)
         break;
     }
 
-    case Drag::None: {
-        if (onRotateHandle(pos)) {
-            setCursor(Qt::CrossCursor);
-        } else if (const int handle = handleAt(pos); handle >= 0) {
-            setCursor(handle == 0 || handle == 2 ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor);
-        } else {
-            const int hover = entityAt(world);
-            setCursor(hover ? Qt::SizeAllCursor : Qt::ArrowCursor);
-            if (hover != m_hovered) {
-                m_hovered = hover;
-                update();
-            }
-        }
+    case Drag::None:
+        updateHover(pos, world);
         break;
     }
-    }
     m_lastScreen = pos;
+}
+
+// Moving the selection: the grabbed entity snaps to the grid; everything else
+// keeps its offset to it.
+void SceneView::dragMove(const QPointF& world, bool snapOn)
+{
+    auto anchor = std::find_if(m_dragStart.begin(), m_dragStart.end(), [this](const Entity& s) { return s.id == m_anchor; });
+    QPointF d = world - m_pressWorld;
+    if (anchor != m_dragStart.end())
+        d = QPointF(snapValue(anchor->x + d.x(), snapOn) - anchor->x, snapValue(anchor->y + d.y(), snapOn) - anchor->y);
+    for (const Entity& s : m_dragStart)
+        if (Entity* ent = entity(s.id)) {
+            ent->x = s.x + d.x();
+            ent->y = s.y + d.y();
+        }
+    update();
+    emit edited();
+}
+
+// Turning the selection around its centre (15 degree steps with snap on).
+void SceneView::dragRotate(const QPointF& world, bool snapOn)
+{
+    double delta = angleOf(world - m_pivot) - m_startAngle;
+    if (snapOn) {
+        if (m_dragStart.size() == 1) {   // one entity: land on whole 15 degree angles
+            const double target = std::round((m_dragStart[0].rotation + delta) / RotateSnap) * RotateSnap;
+            delta = target - m_dragStart[0].rotation;
+        } else {
+            delta = std::round(delta / RotateSnap) * RotateSnap;
+        }
+    }
+    QTransform turn;
+    turn.translate(m_pivot.x(), m_pivot.y());
+    turn.rotate(delta);
+    turn.translate(-m_pivot.x(), -m_pivot.y());
+    for (const Entity& s : m_dragStart)
+        if (Entity* ent = entity(s.id)) {
+            const QPointF c = turn.map(QPointF(s.x + s.w / 2, s.y + s.h / 2));
+            ent->x = c.x() - s.w / 2;
+            ent->y = c.y() - s.h / 2;
+            double r = std::fmod(s.rotation + delta, 360.0);
+            if (r > 180) r -= 360;
+            if (r <= -180) r += 360;
+            ent->rotation = std::abs(r) < 1e-9 ? 0 : r;
+        }
+    update();
+    emit edited();
+}
+
+// Dragging a corner handle of one entity. Works in the entity's local frame as
+// it was when the drag began, keeping the opposite corner fixed, so rotated
+// entities resize correctly too.
+void SceneView::dragResize(const QPointF& world, bool snapOn, bool keepAspect)
+{
+    if (m_dragStart.empty())
+        return;
+    const Entity& s = m_dragStart[0];
+    const QTransform toLocal = localToWorld(s).inverted();
+    QPointF local = toLocal.map(world);
+    const double ax = (m_handle == 1 || m_handle == 2) ? -s.w / 2 : s.w / 2;   // anchor = opposite corner
+    const double ay = (m_handle >= 2) ? -s.h / 2 : s.h / 2;
+    double w = std::max(2.0, snapValue(std::abs(local.x() - ax), snapOn));
+    double h = std::max(2.0, snapValue(std::abs(local.y() - ay), snapOn));
+    if (keepAspect) {
+        const double scale = std::max(w / s.w, h / s.h);
+        w = s.w * scale;
+        h = s.h * scale;
+    }
+    const double dirX = (m_handle == 1 || m_handle == 2) ? 1 : -1;
+    const double dirY = (m_handle >= 2) ? 1 : -1;
+    const QPointF newCentreLocal(ax + dirX * w / 2, ay + dirY * h / 2);
+    const QPointF centre = localToWorld(s).map(newCentreLocal);
+    if (Entity* ent = entity(s.id)) {
+        ent->w = w;
+        ent->h = h;
+        ent->x = centre.x() - w / 2;
+        ent->y = centre.y() - h / 2;
+    }
+    update();
+    emit edited();
+}
+
+// No button down: the cursor shape and the hover outline.
+void SceneView::updateHover(const QPointF& pos, const QPointF& world)
+{
+    if (onRotateHandle(pos)) {
+        setCursor(Qt::CrossCursor);
+    } else if (const int handle = handleAt(pos); handle >= 0) {
+        setCursor(handle == 0 || handle == 2 ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor);
+    } else {
+        const int hover = entityAt(world);
+        setCursor(hover ? Qt::SizeAllCursor : Qt::ArrowCursor);
+        if (hover != m_hovered) {
+            m_hovered = hover;
+            update();
+        }
+    }
 }
 
 void SceneView::mouseReleaseEvent(QMouseEvent* e)
@@ -586,6 +704,8 @@ void SceneView::contextMenuEvent(QContextMenuEvent* e)
 void SceneView::wheelEvent(QWheelEvent* e)
 {
     const QPointF before = toWorld(e->position());
+    if (m_frameAnim)
+        m_frameAnim->stop();
     const double factor = e->angleDelta().y() > 0 ? 1.15 : 1 / 1.15;
     m_zoom = std::clamp(m_zoom * factor, 0.05, 8.0);
     m_camera += before - toWorld(e->position());
@@ -624,8 +744,11 @@ void SceneView::keyPressEvent(QKeyEvent* e)
             return;
         }
     }
-    if (e->key() == Qt::Key_F && !(e->modifiers() & Qt::ControlModifier)) {
-        frameAll();
+    if (e->key() == Qt::Key_F && !(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier))) {
+        if (e->modifiers() & Qt::ShiftModifier)
+            frameAll();
+        else
+            frameSelection();
         return;
     }
     QWidget::keyPressEvent(e);

@@ -4,6 +4,9 @@
 
 #include "core/api/ApiCommon.h"
 
+#include "core/EntityClass.h"
+
+#include "core/EntityProperties.h"
 #include "core/GameSession.h"
 #include "core/Physics.h"
 #include "core/PhysicsWorld.h"
@@ -45,59 +48,97 @@ Entity& checkLiveEntity(lua_State* L, int idx)
     return *e;
 }
 
+namespace {
+
+// entity.points = { {0.5, 0}, {1, 1}, {0, 1} }  (or {x = 0.5, y = 0} pairs; nil = none)
+QList<QPointF> checkPoints(lua_State* L, int v)
+{
+    QList<QPointF> pts;
+    if (lua_isnil(L, v))
+        return pts;
+    luaL_checktype(L, v, LUA_TTABLE);
+    const int n = lua_objlen(L, v);
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, v, i);
+        const int item = lua_gettop(L);
+        if (!lua_istable(L, item))
+            luaL_error(L, "points[%d] must be a pair like {0.5, 0}", i);
+        lua_rawgeti(L, item, 1);
+        lua_rawgeti(L, item, 2);
+        if (lua_isnil(L, -2)) {   // {x = .., y = ..}
+            lua_pop(L, 2);
+            lua_getfield(L, item, "x");
+            lua_getfield(L, item, "y");
+        }
+        if (!lua_isnumber(L, -2) || !lua_isnumber(L, -1))
+            luaL_error(L, "points[%d] must be a pair of numbers like {0.5, 0}", i);
+        pts << QPointF(lua_tonumber(L, -2), lua_tonumber(L, -1));
+        lua_pop(L, 3);
+    }
+    QList<QPointF> checked;
+    const QString error = parsePoints(pointsToText(pts), &checked);
+    if (!error.isEmpty())
+        luaL_error(L, "%s", qPrintable(error));
+    return checked;
+}
+
+// entity.tags = { "enemy", "flying" } (nil = none)
+QStringList checkTags(lua_State* L, int v)
+{
+    QStringList tags;
+    if (lua_isnil(L, v))
+        return tags;
+    luaL_checktype(L, v, LUA_TTABLE);
+    const int n = lua_objlen(L, v);
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, v, i);
+        if (lua_type(L, -1) != LUA_TSTRING)
+            luaL_error(L, "tags[%d] must be a string", i);
+        const QString t = QString::fromUtf8(lua_tostring(L, -1)).trimmed();
+        if (const QString err = checkTag(t); !err.isEmpty())
+            luaL_error(L, "%s", qPrintable(err));
+        if (!tags.contains(t))
+            tags << t;
+        lua_pop(L, 1);
+    }
+    return tags;
+}
+
+} // namespace
+
 // Writes one property. `v` is the absolute stack index of the new value.
+// Plain properties come from the shared table (core/EntityProperties.cpp).
 void setEntityField(lua_State* L, Entity& e, const char* key, int v)
 {
-    auto is = [key](const char* k) { return std::strcmp(key, k) == 0; };
-
-    if (is("x"))             e.x = luaL_checknumber(L, v);
-    else if (is("y"))        e.y = luaL_checknumber(L, v);
-    else if (is("w"))        e.w = luaL_checknumber(L, v);
-    else if (is("h"))        e.h = luaL_checknumber(L, v);
-    else if (is("rotation")) e.rotation = luaL_checknumber(L, v);
-    else if (is("z"))        e.z = luaL_checkinteger(L, v);
-    else if (is("visible"))  e.visible = luaL_checkboolean(L, v);
-    else if (is("name"))     e.name = checkQString(L, v);
-    else if (is("image"))    e.image = lua_isnil(L, v) ? QString() : checkQString(L, v);
-    else if (is("text"))     e.text = lua_isnil(L, v) ? QString() : checkQString(L, v);
-    else if (is("color"))    e.color = checkColor(L, v);
-    else if (is("font"))     e.font = lua_isnil(L, v) ? QString() : checkQString(L, v);
-    else if (is("textSize")) {
-        const double s = luaL_checknumber(L, v);
-        if (!(s > 0))
-            luaL_error(L, "textSize must be greater than 0 (got %f)", s);
-        e.textSize = s;
+    if (const EntityProperty* p = findEntityProperty(key)) {
+        switch (p->type) {
+        case EntityProperty::Number: {
+            const double d = luaL_checknumber(L, v);
+            if (p->limit == EntityProperty::Positive && !(d > 0))
+                luaL_error(L, "%s must be greater than 0 (got %f)", key, d);
+            e.*(p->number) = p->clampNumber(d);
+            break;
+        }
+        case EntityProperty::Integer: e.*(p->integer) = luaL_checkinteger(L, v); break;
+        case EntityProperty::Bool:    e.*(p->flag) = luaL_checkboolean(L, v); break;
+        case EntityProperty::Color:   e.*(p->color) = checkColor(L, v); break;
+        case EntityProperty::Text:
+            if (p->limit == EntityProperty::NotEmpty)
+                e.*(p->text) = checkQString(L, v);
+            else
+                e.*(p->text) = lua_isnil(L, v) ? QString() : checkQString(L, v);
+            break;
+        // Enum.XAlignment.Left/Center/Right and Enum.YAlignment.Top/Center/Bottom
+        // have values 0/1/2, the same as TextAlign::Start/Center/End.
+        case EntityProperty::XAlign: e.*(p->align) = TextAlign(checkEnumItem(L, v, EnumId::XAlignment, key)); break;
+        case EntityProperty::YAlign: e.*(p->align) = TextAlign(checkEnumItem(L, v, EnumId::YAlignment, key)); break;
+        case EntityProperty::Shape:  e.*(p->shape) = EntityShape(checkEnumItem(L, v, EnumId::Shape, key)); break;
+        case EntityProperty::Points: e.*(p->points) = checkPoints(L, v); break;
+        case EntityProperty::Tags:   e.*(p->tags) = checkTags(L, v); break;
+        }
+        return;
     }
-    else if (is("textColor")) e.textColor = checkColor(L, v);
-    else if (is("bold"))      e.bold = luaL_checkboolean(L, v);
-    else if (is("italic"))    e.italic = luaL_checkboolean(L, v);
-    else if (is("underline")) e.underline = luaL_checkboolean(L, v);
-    else if (is("textScaled")) e.textScaled = luaL_checkboolean(L, v);
-    else if (is("textWrap"))  e.textWrap = luaL_checkboolean(L, v);
-    else if (is("textXAlign") || is("textYAlign")) {
-        const bool horizontal = is("textXAlign");
-        const QString name = checkQString(L, v);
-        if (!parseTextAlign(name, horizontal, horizontal ? &e.textXAlign : &e.textYAlign))
-            luaL_error(L, "%s must be %s (got \"%s\")", key, qPrintable(textAlignChoices(horizontal)), qPrintable(name));
-    }
-    else if (is("solid"))    e.solid = luaL_checkboolean(L, v);
-    else if (is("physics"))  e.physics = luaL_checkboolean(L, v);
-    else if (is("vx"))       e.vx = luaL_checknumber(L, v);
-    else if (is("vy"))       e.vy = luaL_checknumber(L, v);
-    else if (is("gravityScale")) e.gravityScale = luaL_checknumber(L, v);
-    else if (is("anchored")) e.anchored = luaL_checkboolean(L, v);
-    else if (is("friction")) e.friction = std::max(0.0, luaL_checknumber(L, v));
-    else if (is("bounciness")) e.bounciness = std::max(0.0, luaL_checknumber(L, v));
-    else if (is("angularVelocity")) e.angularVelocity = luaL_checknumber(L, v);
-    else if (is("lockRotation")) e.lockRotation = luaL_checkboolean(L, v);
-    else if (is("mass")) {
-        const double m = luaL_checknumber(L, v);
-        if (!(m > 0))
-            luaL_error(L, "mass must be greater than 0 (got %f)", m);
-        e.mass = m;
-    }
-    else if (is("folder")) e.folder = luaL_checkboolean(L, v);
-    else if (is("parent")) {
+    if (std::strcmp(key, "parent") == 0) {
         int parent = 0;
         if (!lua_isnil(L, v))
             parent = checkLiveEntity(L, v).id;
@@ -106,7 +147,19 @@ void setEntityField(lua_State* L, Entity& e, const char* key, int v)
             luaL_error(L, "can't make %s a child of its own descendant", qPrintable(e.name));
         e.parent = parent;
     }
-    else if (is("id") || is("alive") || is("onGround"))
+    else if (std::strcmp(key, "className") == 0) {
+        // Picked when it's made: world.spawn({ className = "Sensor" }). Read-only after.
+        EntityClass c;
+        if (e.id)
+            luaL_error(L, "Entity.className is read-only (set it in world.spawn)");
+        if (!parseClass(checkQString(L, v), &c))
+            luaL_error(L, "className must be one of %s", qPrintable(classNames().join(", ")));
+        const Entity defaults = makeEntity(c);
+        reclass(e, c);
+        if (c == EntityClass::Sensor && e.color == Entity().color)
+            e.color = defaults.color;   // see-through, unless the script picks a colour
+    }
+    else if (std::strcmp(key, "id") == 0 || std::strcmp(key, "alive") == 0 || std::strcmp(key, "onGround") == 0)
         luaL_error(L, "Entity.%s is read-only", key);
     else
         luaL_error(L, "Entity has no property '%s'", key);
@@ -181,6 +234,62 @@ int entityFindChild(lua_State* L)
     lua_pushnil(L);
     return 1;
 }
+
+// entity:addTag(tag) / removeTag(tag) / hasTag(tag)
+QString checkTagArg(lua_State* L, int idx)
+{
+    const QString t = checkQString(L, idx).trimmed();
+    if (const QString err = checkTag(t); !err.isEmpty())
+        luaL_error(L, "%s", qPrintable(err));
+    return t;
+}
+
+int entityAddTag(lua_State* L)
+{
+    Entity& e = checkLiveEntity(L, 1);
+    const QString t = checkTagArg(L, 2);
+    if (!e.tags.contains(t))
+        e.tags << t;
+    return 0;
+}
+
+int entityRemoveTag(lua_State* L)
+{
+    Entity& e = checkLiveEntity(L, 1);
+    e.tags.removeAll(checkQString(L, 2).trimmed());
+    return 0;
+}
+
+int entityHasTag(lua_State* L)
+{
+    const Entity& e = checkLiveEntity(L, 1);
+    lua_pushboolean(L, e.tags.contains(checkQString(L, 2).trimmed()));
+    return 1;
+}
+
+// entity:burst(options?): particles from its centre (see world.burst)
+int entityBurst(lua_State* L)
+{
+    const Entity& e = checkLiveEntity(L, 1);
+    const BurstOptions o = checkBurstOptions(L, 2, QPointF(e.x + e.w / 2, e.y + e.h / 2), e.screenSpace);
+    lua_pushinteger(L, world(L).particles.burst(o));
+    return 1;
+}
+
+// sensor:onSensorEnter(fn(other)) / onSensorExit(fn(other)): Box2D tells us,
+// so there's no per-frame overlap check. Only bodies (solid, physics or
+// anchored entities) are noticed.
+int addSensorHandler(lua_State* L, bool exit)
+{
+    const Entity& e = checkLiveEntity(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (!e.sensor)
+        luaL_error(L, "%s isn't a sensor: make it with className = \"Sensor\" (or sensor = true)", qPrintable(e.name));
+    runtime(L)->addSensorCallback(e.id, lua_ref(L, 2), exit);
+    return 0;
+}
+int entityOnSensorEnter(lua_State* L) { return addSensorHandler(L, false); }
+int entityOnSensorExit(lua_State* L) { return addSensorHandler(L, true); }
 
 // entity:onTouch(fn(other)) / entity:onTouchEnd(fn(other))
 int entityOnTouch(lua_State* L)
@@ -265,6 +374,12 @@ int entityIndex(lua_State* L)
     if (is("onTouch"))     { lua_pushcfunction(L, entityOnTouch, "onTouch"); return 1; }
     if (is("onTouchEnd"))  { lua_pushcfunction(L, entityOnTouchEnd, "onTouchEnd"); return 1; }
     if (is("onCollide"))   { lua_pushcfunction(L, entityOnCollide, "onCollide"); return 1; }
+    if (is("onSensorEnter")) { lua_pushcfunction(L, entityOnSensorEnter, "onSensorEnter"); return 1; }
+    if (is("onSensorExit"))  { lua_pushcfunction(L, entityOnSensorExit, "onSensorExit"); return 1; }
+    if (is("addTag"))      { lua_pushcfunction(L, entityAddTag, "addTag"); return 1; }
+    if (is("removeTag"))   { lua_pushcfunction(L, entityRemoveTag, "removeTag"); return 1; }
+    if (is("hasTag"))      { lua_pushcfunction(L, entityHasTag, "hasTag"); return 1; }
+    if (is("burst"))       { lua_pushcfunction(L, entityBurst, "burst"); return 1; }
     if (is("applyForce"))  { lua_pushcfunction(L, entityApplyForce, "applyForce"); return 1; }
     if (is("applyImpulse")) { lua_pushcfunction(L, entityApplyImpulse, "applyImpulse"); return 1; }
     if (is("applyTorque")) { lua_pushcfunction(L, entityApplyTorque, "applyTorque"); return 1; }
@@ -273,40 +388,41 @@ int entityIndex(lua_State* L)
     if (is("findChild"))   { lua_pushcfunction(L, entityFindChild, "findChild"); return 1; }
 
     const Entity& e = checkLiveEntity(L, 1);
-    if (is("x"))             lua_pushnumber(L, e.x);
-    else if (is("y"))        lua_pushnumber(L, e.y);
-    else if (is("w"))        lua_pushnumber(L, e.w);
-    else if (is("h"))        lua_pushnumber(L, e.h);
-    else if (is("rotation")) lua_pushnumber(L, e.rotation);
-    else if (is("z"))        lua_pushinteger(L, e.z);
-    else if (is("visible"))  lua_pushboolean(L, e.visible);
-    else if (is("name"))     pushString(L, e.name);
-    else if (is("image"))    pushString(L, e.image);
-    else if (is("text"))     pushString(L, e.text);
-    else if (is("color"))    pushString(L, e.color.alpha() == 255 ? e.color.name() : e.color.name(QColor::HexArgb));
-    else if (is("font"))     pushString(L, e.font);
-    else if (is("textSize")) lua_pushnumber(L, e.textSize);
-    else if (is("textColor")) pushString(L, e.textColor.alpha() == 255 ? e.textColor.name() : e.textColor.name(QColor::HexArgb));
-    else if (is("bold"))      lua_pushboolean(L, e.bold);
-    else if (is("italic"))    lua_pushboolean(L, e.italic);
-    else if (is("underline")) lua_pushboolean(L, e.underline);
-    else if (is("textScaled")) lua_pushboolean(L, e.textScaled);
-    else if (is("textWrap"))  lua_pushboolean(L, e.textWrap);
-    else if (is("textXAlign")) pushString(L, textAlignName(e.textXAlign, true));
-    else if (is("textYAlign")) pushString(L, textAlignName(e.textYAlign, false));
-    else if (is("solid"))    lua_pushboolean(L, e.solid);
-    else if (is("physics"))  lua_pushboolean(L, e.physics);
-    else if (is("vx"))       lua_pushnumber(L, e.vx);
-    else if (is("vy"))       lua_pushnumber(L, e.vy);
-    else if (is("gravityScale")) lua_pushnumber(L, e.gravityScale);
-    else if (is("anchored")) lua_pushboolean(L, e.anchored);
-    else if (is("mass"))     lua_pushnumber(L, e.mass);
-    else if (is("friction")) lua_pushnumber(L, e.friction);
-    else if (is("bounciness")) lua_pushnumber(L, e.bounciness);
-    else if (is("angularVelocity")) lua_pushnumber(L, e.angularVelocity);
-    else if (is("lockRotation")) lua_pushboolean(L, e.lockRotation);
+    if (const EntityProperty* p = findEntityProperty(key)) {
+        switch (p->type) {
+        case EntityProperty::Number:  lua_pushnumber(L, e.*(p->number)); break;
+        case EntityProperty::Integer: lua_pushinteger(L, e.*(p->integer)); break;
+        case EntityProperty::Bool:    lua_pushboolean(L, e.*(p->flag)); break;
+        case EntityProperty::Text:    pushString(L, e.*(p->text)); break;
+        case EntityProperty::Color:   pushString(L, colorToText(e.*(p->color))); break;
+        case EntityProperty::XAlign:  pushEnumItem(L, EnumId::XAlignment, int(e.*(p->align))); break;
+        case EntityProperty::YAlign:  pushEnumItem(L, EnumId::YAlignment, int(e.*(p->align))); break;
+        case EntityProperty::Shape:   pushEnumItem(L, EnumId::Shape, int(e.*(p->shape))); break;
+        case EntityProperty::Points:
+            lua_createtable(L, int((e.*(p->points)).size()), 0);
+            for (int i = 0; i < (e.*(p->points)).size(); ++i) {
+                const QPointF pt = (e.*(p->points))[i];
+                lua_createtable(L, 2, 0);
+                lua_pushnumber(L, pt.x());
+                lua_rawseti(L, -2, 1);
+                lua_pushnumber(L, pt.y());
+                lua_rawseti(L, -2, 2);
+                lua_rawseti(L, -2, i + 1);
+            }
+            break;
+        case EntityProperty::Tags: {
+            const QStringList& tags = e.*(p->tags);
+            lua_createtable(L, int(tags.size()), 0);
+            for (int i = 0; i < tags.size(); ++i) {
+                pushString(L, tags[i]);
+                lua_rawseti(L, -2, i + 1);
+            }
+            break;
+        }
+        }
+    }
     else if (is("onGround")) lua_pushboolean(L, e.onGround);
-    else if (is("folder"))   lua_pushboolean(L, e.folder);
+    else if (is("className")) pushString(L, className(classOf(e)));
     else if (is("parent")) {
         if (e.parent && world(L).find(e.parent)) pushEntity(L, e.parent);
         else lua_pushnil(L);
